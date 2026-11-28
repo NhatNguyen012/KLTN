@@ -47,11 +47,17 @@ def main() -> None:
     else:
         raise FileNotFoundError(f"Missing THEIA shards in {shards_src}")
 
-    print("\n[2/5] Staging OpTC base checkpoint, THEIA shards, and OpTC Replay/Val bundle...")
-    ckpt_src = PROJECT_ROOT / "DL/code/output/results/mixhead_attention_t4x2_full.pt"
-    if not ckpt_src.is_file():
-        raise FileNotFoundError(f"Base checkpoint missing: {ckpt_src}")
-    shutil.copy2(ckpt_src, STAGING_DIR / "mixhead_attention_t4x2_full.pt")
+    print("\n[2/5] Staging optional local OpTC Hierarchical checkpoint, THEIA shards, and OpTC Replay/Val bundle...")
+    ckpt_src = PROJECT_ROOT / "DL/code/output/results/mixhead_hierarchical_t4x2_full.pt"
+    if ckpt_src.is_file():
+        shutil.copy2(ckpt_src, STAGING_DIR / ckpt_src.name)
+        print(f"  Copied Hierarchical OpTC checkpoint: {ckpt_src}")
+    else:
+        print(
+            f"  [INFO] Local checkpoint {ckpt_src.name} not present yet (expected if running Mix-Head.ipynb on Kaggle first).\n"
+            "         When running THEIA-MixHead-IL.ipynb on Kaggle, attach the Mix-Head.ipynb Output "
+            "(mixhead_hierarchical_t4x2_full.pt or mixhead_hierarchical_results.zip) as an extra Input."
+        )
     shutil.copytree(shards_src, STAGING_DIR / "theia_dl_shards")
 
     if not OPTC_REPLAY_DIR.exists():

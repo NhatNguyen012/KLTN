@@ -16,8 +16,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PREPROCESS_DIR))
 
 from theia_schema import (
+    C2_IPS,
     EDGE_REVERSED_OPS,
+    EXCLUDED_FAIL_IPS,
+    INITIAL_DELIVERY_IPS,
     SCENARIO_NAMES,
+    STAGE2_DROPPER_IPS,
     STAGE_NAMES,
     classify_path_dir,
     ip_scope,
@@ -66,11 +70,20 @@ class TestTheiaLabelingAndSchema(unittest.TestCase):
             self.assertIn(euuid, self.resolver.excluded_edge_uuids, msg=f"Missing fail chain {ch}")
             self.assertNotIn(euuid, self.resolver.included_edge_scenario)
 
-        # Common Threat 4.6 phishing IP must be excluded
+        # Common Threat 4.6 phishing IP & fail-chain allstate IPs must be excluded
         self.assertEqual(
             self.resolver.get_exclusion_reason("unlabeled-edge", 1, 2, "/bin/bash", "", "128.55.12.110", "208.75.117.3"),
             "common_threat_4_6",
         )
+        self.assertEqual(
+            self.resolver.get_exclusion_reason("unlabeled-edge", 1, 2, "/home/admin/Downloads/firefox/firefox", "", "128.55.12.110", "61.130.69.232"),
+            "fail_chain_artifact",
+        )
+        self.assertNotIn("61.130.69.232", C2_IPS)
+        self.assertNotIn("5.214.163.155", C2_IPS)
+        self.assertIn("5.214.163.155", STAGE2_DROPPER_IPS)
+        self.assertIn("104.228.117.212", INITIAL_DELIVERY_IPS)
+        self.assertIn("61.130.69.232", EXCLUDED_FAIL_IPS)
 
     def test_os_shared_library_vs_attacker_memtrace(self) -> None:
         self.assertTrue(is_os_shared_library("/etc/ld.so.cache"))
@@ -87,21 +100,37 @@ class TestTheiaLabelingAndSchema(unittest.TestCase):
         )
 
     def test_stage_resolution_on_clean_success_patterns(self) -> None:
+        self.resolver.reset_stage_audit()
         s33_uuid = next(u for u, s in self.resolver.included_edge_scenario.items() if s == 1)
         s311_uuid = next(u for u, s in self.resolver.included_edge_scenario.items() if s == 2)
 
-        # Initial compromise delivery & extension launch
-        self.assertEqual(self.resolver.resolve_3heads(s33_uuid, "EVENT_RECVFROM", "/usr/bin/fluxbox", "", "128.55.12.110", "141.43.176.203"), (1, 1, 1))
+        # Stage 1: Initial compromise delivery (`firefox` post-exec, `146.153.68.151` in Scen 1) & `pass_mgr` extension
+        self.assertEqual(self.resolver.resolve_3heads(s33_uuid, "EVENT_RECVFROM", "/home/admin/Downloads/firefox/firefox", "", "128.55.12.110", "141.43.176.203"), (1, 1, 1))
+        self.assertEqual(self.resolver.resolve_3heads(s33_uuid, "EVENT_RECVFROM", "/home/admin/Downloads/firefox/firefox", "", "128.55.12.110", "146.153.68.151"), (1, 1, 1))
         self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_EXECUTE", "/home/admin/Downloads/firefox/firefox", "/etc/firefox/native-messaging-hosts/pass_mgr"), (1, 2, 1))
-        # Execution & Privilege Escalation
+        self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_READ", "/etc/firefox/native-messaging-hosts/pass_mgr", "/etc/firefox/native-messaging-hosts/passwordfile.dat"), (1, 2, 1))
+        self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_WRITE", "/etc/firefox/native-messaging-hosts/pass_mgr", "/etc/firefox/native-messaging-hosts/gtcache"), (1, 2, 1))
+
+        # Stage 2: Execution, PrivEsc, Staging dirs & Process Injection `/proc/*/maps` + `/task` prep
         self.assertEqual(self.resolver.resolve_3heads(s33_uuid, "EVENT_WRITE", "/home/admin/Downloads/firefox/firefox", "/dev/glx_alsa_675"), (1, 1, 2))
         self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_WRITE", "/etc/firefox/native-messaging-hosts/gtcache", "/tmp/memtrace.so"), (1, 2, 2))
-        # Discovery & Reconnaissance
+        self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_READ", "/etc/firefox/native-messaging-hosts/gtcache", "/proc/1226/maps"), (1, 2, 2))
+        self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_OPEN", "/etc/firefox/native-messaging-hosts/gtcache", "/proc/1226/task"), (1, 2, 2))
+        self.assertEqual(self.resolver.resolve_3heads(s33_uuid, "EVENT_OPEN", "/home/admin/profile (deleted)", "/var/log"), (1, 1, 2))
+
+        # Stage 3: Discovery & Reconnaissance (`mail` portscan, `/etc/passwd`, `/proc/*/stat`, `uname`)
         self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_CONNECT", "/var/log/mail", "", "128.55.12.110", "NA"), (1, 2, 3))
         self.assertEqual(self.resolver.resolve_3heads(s33_uuid, "EVENT_READ", "/home/admin/profile (deleted)", "/etc/passwd"), (1, 1, 3))
-        # C2 Communication
+        self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_READ", "/etc/firefox/native-messaging-hosts/gtcache", "/proc/1/stat"), (1, 2, 3))
+        self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_EXECUTE", "/var/log/mail", "/bin/uname"), (1, 2, 3))
+
+        # Stage 4: C2 Communication (including `gtcache` -> `146.153.68.151` in Attack 3.11)
         self.assertEqual(self.resolver.resolve_3heads(s33_uuid, "EVENT_SENDTO", "/home/admin/profile (deleted)", "", "128.55.12.110", "161.116.88.72"), (1, 1, 4))
         self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_RECVFROM", "/var/log/mail", "", "128.55.12.110", "149.52.198.23"), (1, 2, 4))
+        self.assertEqual(self.resolver.resolve_3heads(s311_uuid, "EVENT_RECVFROM", "/etc/firefox/native-messaging-hosts/gtcache", "", "128.55.12.110", "146.153.68.151"), (1, 2, 4))
+
+        # Every verified case above must match explicit rules (zero silent fallback)
+        self.assertEqual(self.resolver.stage_fallback_count, 0)
 
     def test_optc_token_compatibility(self) -> None:
         vocab_path = PROJECT_ROOT / "DL/code/output/dl_vocab.json"

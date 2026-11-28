@@ -200,6 +200,30 @@ def main() -> None:
     theia_test_res = eval_binary(y_te, prob_te, best_thr)
     theia_test_050 = eval_binary(y_te, prob_te, 0.50)
 
+    # Audit Seen vs. Unseen feature triplets on THEIA Test attacks
+    train_atk_triplets = {
+        (tuple(s["incoming_ids"]), tuple(s["parent_ids"]), tuple(s["current_ids"]))
+        for s in theia_train if int(s["is_malicious"]) == 1
+    }
+    seen_pos_idx = [
+        i for i, s in enumerate(theia_test)
+        if int(s["is_malicious"]) == 1 and (tuple(s["incoming_ids"]), tuple(s["parent_ids"]), tuple(s["current_ids"])) in train_atk_triplets
+    ]
+    unseen_pos_idx = [
+        i for i, s in enumerate(theia_test)
+        if int(s["is_malicious"]) == 1 and (tuple(s["incoming_ids"]), tuple(s["parent_ids"]), tuple(s["current_ids"])) not in train_atk_triplets
+    ]
+    preds_te_cal = (prob_te >= best_thr).astype(np.int32)
+    seen_rec = float(preds_te_cal[seen_pos_idx].mean()) if seen_pos_idx else 0.0
+    unseen_rec = float(preds_te_cal[unseen_pos_idx].mean()) if unseen_pos_idx else 0.0
+    seen_unseen_audit = {
+        "train_unique_attack_triplets": len(train_atk_triplets),
+        "test_attack_seen_in_train": len(seen_pos_idx),
+        "test_attack_unseen_in_train": len(unseen_pos_idx),
+        "seen_attack_recall_at_val_thr": round(seen_rec, 6),
+        "unseen_attack_recall_at_val_thr": round(unseen_rec, 6),
+    }
+
     print("[4/5] Evaluating Backward Transfer on full 1,249,689 OpTC Test samples...", flush=True)
     y_optc_all = []
     p_optc_before_all = []
@@ -288,6 +312,7 @@ def main() -> None:
         "elapsed_s": round(time.time() - t0, 2),
         "theia_test_calibrated": theia_test_res,
         "theia_test_at_050": theia_test_050,
+        "theia_seen_vs_unseen_audit": seen_unseen_audit,
         "optc_test_before_il_at_087427": optc_before_res,
         "optc_test_after_il_calibrated": optc_after_cal,
         "optc_test_after_il_at_050": optc_after_050,

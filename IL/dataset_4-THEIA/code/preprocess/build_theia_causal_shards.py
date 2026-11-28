@@ -164,6 +164,7 @@ class NodeTables:
             self.proc_cmd[i] = str(cmd or "N/A")
             if uid:
                 self.proc_uuid_to_idx[str(uid).strip()] = i
+        self._initial_proc_path: Dict[int, str] = dict(self.proc_path)
 
         fl = pq.read_table(parquet_dir / "file_node_table.parquet", columns=["index_id", "path"])
         for idx, path in zip(fl["index_id"].to_pylist(), fl["path"].to_pylist()):
@@ -176,6 +177,10 @@ class NodeTables:
             len(self.file_path),
             time.time() - t0,
         )
+
+    def reset_runtime_paths(self) -> None:
+        """Restore `proc_path` to initial Parquet fork paths before a chronological scan."""
+        self.proc_path = dict(self._initial_proc_path)
 
 
 def build_current_tokens(
@@ -501,12 +506,15 @@ def main() -> None:
     included_set = set(resolver.included_edge_scenario.keys())
     excluded_counts: Counter = Counter()
 
+    nodes.reset_runtime_paths()
+    resolver.reset_stage_audit()
     for i, euuid in enumerate(ev_uuids):
-        if euuid not in included_set:
-            continue
-        if euuid in seen_attack_uuids:
-            continue
         op = ops[i]
+        is_exec = (op == "EVENT_EXECUTE")
+        in_inc = (euuid in included_set)
+        if not is_exec and not in_inc:
+            continue
+
         s = int(src_arr[i])
         d = int(dst_arr[i])
         actor_idx, obj_idx = (d, s) if op in EDGE_REVERSED_OPS else (s, d)
@@ -520,12 +528,19 @@ def main() -> None:
         else:
             op_path = nodes.file_path.get(obj_idx, "")
 
-        if resolver.get_exclusion_reason(euuid, actor_idx, obj_idx, ap, op_path, sip, dip) is not None:
-            continue
-        is_m, sc_id, st_id = resolver.resolve_3heads(euuid, op, ap, op_path, sip, dip)
-        if is_m:
-            seen_attack_uuids.add(euuid)
-            attack_meta_list.append((int(ts_arr[i]), sc_id, st_id))
+        if in_inc and euuid not in seen_attack_uuids:
+            if resolver.get_exclusion_reason(euuid, actor_idx, obj_idx, ap, op_path, sip, dip) is None:
+                is_m, sc_id, st_id = resolver.resolve_3heads(euuid, op, ap, op_path, sip, dip)
+                if is_m:
+                    seen_attack_uuids.add(euuid)
+                    attack_meta_list.append((int(ts_arr[i]), sc_id, st_id))
+
+        # Track Linux execve() runtime executable replacement so post-exec events never carry stale fork paths
+        if is_exec and obj_idx > PROCESS_INDEX_MAX and op_path.startswith("/"):
+            nodes.proc_path[actor_idx] = op_path
+
+    if resolver.stage_fallback_count != 0:
+        raise RuntimeError(f"Unexpected fallback stage assignments during Pass 1: {resolver.stage_fallback_count}")
 
     attack_win_split, strata_split_summary = assign_window_splits(attack_meta_list, seed=args.seed)
     logger.info("Stratified 5s window allocation across %d clean attack events:", len(attack_meta_list))
@@ -538,10 +553,14 @@ def main() -> None:
     rng = random.Random(args.seed)
 
     # 5. Chronological causal pass: maintain online L=3 history across ALL clean events, collect sampled triplets
+    nodes.reset_runtime_paths()
+    resolver.reset_stage_audit()
     process_parent_tokens: Dict[int, List[str]] = {}
     node_incoming_state: Dict[int, Tuple[str, str]] = {}
     sampled_raw: List[Dict[str, Any]] = []
     seen_sampled_attack: set[str] = set()
+    matched_reapr_attack_uuids: set[str] = set()
+    excluded_attack_os_lib_count = 0
     train_token_counts: Counter = Counter()
     train_attack_tokens: set[str] = set()
 
@@ -578,12 +597,16 @@ def main() -> None:
         excl = resolver.get_exclusion_reason(euuid, actor_idx, obj_idx, ap, op_path, sip, dip)
         if excl is not None:
             excluded_counts[excl] += 1
+            if euuid in included_set and euuid not in matched_reapr_attack_uuids:
+                matched_reapr_attack_uuids.add(euuid)
+                excluded_attack_os_lib_count += 1
             continue
 
         is_mal = 0
         sc_id = 0
         st_id = 0
         if euuid in included_set:
+            matched_reapr_attack_uuids.add(euuid)
             if euuid in seen_sampled_attack:
                 continue
             is_mal, sc_id, st_id = resolver.resolve_3heads(euuid, op, ap, op_path, sip, dip)
@@ -657,6 +680,13 @@ def main() -> None:
         else:
             node_incoming_state[actor_idx] = (optc_act, sum_target)
 
+        # Update actor executable image AFTER current event on `EVENT_EXECUTE`
+        if op == "EVENT_EXECUTE" and obj_type_raw == "file" and op_path.startswith("/"):
+            nodes.proc_path[actor_idx] = op_path
+
+    if resolver.stage_fallback_count != 0:
+        raise RuntimeError(f"Unexpected fallback stage assignments during Pass 2: {resolver.stage_fallback_count}")
+
     del ev_uuids, ops, ts_arr, src_arr, dst_arr, table
     logger.info("Finished chronological pass in %.2fs. Sampled=%d. Excluded summary: %s", time.time() - t_start, len(sampled_raw), dict(excluded_counts))
 
@@ -688,20 +718,50 @@ def main() -> None:
 
     writer = ShardAccumulator(args.output_dir, shard_size=args.shard_size)
     split_rng = random.Random(args.seed + 1)
+    train_unique_triplets = set()
+    train_attack_unique_triplets = set()
+    test_attack_seen = 0
+    test_attack_unseen = 0
+    test_unique_attack_triplets = set()
+
+    encoded_by_split: Dict[str, List[Dict[str, Any]]] = {}
     for sp_name in ("train", "val", "test"):
         items = by_split[sp_name]
         split_rng.shuffle(items)
+        enc_rows = []
         for it in items:
-            writer.add(sp_name, {
-                "incoming_ids": encode(it["inc"]),
-                "parent_ids": encode(it["par"]),
-                "current_ids": encode(it["cur"]),
+            inc_ids = encode(it["inc"])
+            par_ids = encode(it["par"])
+            cur_ids = encode(it["cur"])
+            key = (tuple(inc_ids), tuple(par_ids), tuple(cur_ids))
+            if sp_name == "train":
+                train_unique_triplets.add(key)
+                if it["m"] == 1:
+                    train_attack_unique_triplets.add(key)
+            elif sp_name == "test" and it["m"] == 1:
+                test_unique_attack_triplets.add(key)
+            rec = {
+                "incoming_ids": inc_ids,
+                "parent_ids": par_ids,
+                "current_ids": cur_ids,
                 "is_malicious": it["m"],
                 "scenario_id": it["sc"],
                 "stage_id": it["st"],
                 "event_uuid": it["u"],
                 "timestamp_rec": it["ts"],
-            })
+            }
+            enc_rows.append(rec)
+            writer.add(sp_name, rec)
+        encoded_by_split[sp_name] = enc_rows
+
+    for rec in encoded_by_split["test"]:
+        if rec["is_malicious"] == 1:
+            key = (tuple(rec["incoming_ids"]), tuple(rec["parent_ids"]), tuple(rec["current_ids"]))
+            if key in train_attack_unique_triplets:
+                test_attack_seen += 1
+            else:
+                test_attack_unseen += 1
+    del encoded_by_split, by_split
     writer.finalize()
 
     # Save extended vocabulary & comprehensive manifest
@@ -709,6 +769,9 @@ def main() -> None:
     with vocab_out.open("w", encoding="utf-8") as f:
         json.dump(tok2id, f, indent=2)
 
+    missing_by_scen = Counter(resolver.included_edge_scenario[u] for u in included_set if u not in matched_reapr_attack_uuids)
+    total_atk = max(1, int(label_counts[1]))
+    tot_test_atk = max(1, test_attack_seen + test_attack_unseen)
     manifest = {
         "dataset": "DARPA-TC-E3-THEIA",
         "source_parquet": str(event_parquet),
@@ -722,7 +785,31 @@ def main() -> None:
             "preserved_attacker_libs": ["/tmp/memtrace.so"],
             "excluded_event_counts": dict(excluded_counts),
         },
+        "reapr_parquet_coverage": {
+            "reapr_clean_unique_edges": len(included_set),
+            "matched_in_parquet_t3": len(matched_reapr_attack_uuids),
+            "missing_from_local_parquet": len(included_set) - len(matched_reapr_attack_uuids),
+            "missing_by_scenario": {SCENARIO_NAMES[k]: int(missing_by_scen[k]) for k in sorted(missing_by_scen)},
+            "excluded_os_shared_lib_on_attack": int(excluded_attack_os_lib_count),
+            "retained_clean_attack_events": int(label_counts[1]),
+        },
+        "runtime_exec_tracking": True,
+        "stage_label_audit": {
+            "stage_fallback_unmatched": int(resolver.stage_fallback_count),
+            "stage_rule_hits": {
+                f"sc{k[0]}_st{k[1]}_{k[2]}": int(v)
+                for k, v in sorted(resolver.stage_rule_counts.items())
+            },
+        },
         "split_policy": "disjoint_5s_attack_windows_60s_benign_blocks_no_leakage",
+        "triplet_duplication_audit": {
+            "train_unique_triplets": len(train_unique_triplets),
+            "train_unique_attack_triplets": len(train_attack_unique_triplets),
+            "test_unique_attack_triplets": len(test_unique_attack_triplets),
+            "test_attack_seen_in_train": int(test_attack_seen),
+            "test_attack_unseen_in_train": int(test_attack_unseen),
+            "test_attack_seen_pct": round(100.0 * test_attack_seen / tot_test_atk, 2),
+        },
         "total_events_sampled": sum(writer.sample_counts.values()),
         "benign_count": int(label_counts[0]),
         "attack_count": int(label_counts[1]),

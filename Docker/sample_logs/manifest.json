@@ -60,9 +60,9 @@
       "file": "theia_linux_apt_test.jsonl",
       "host": "ta1-theia-e3-host",
       "day": "2018-04-10..12 (T3)",
-      "total_lines": 277,
+      "total_lines": 252,
       "warmup_lines": 0,
-      "test_malicious": 157,
+      "test_malicious": 132,
       "test_benign": 120,
       "scenarios": [
         "THEIA_NationState_Firefox_Drakon",
@@ -76,7 +76,7 @@
       ],
       "id": "theia_e3_test",
       "title": "DARPA THEIA T3 \u00b7 Linux APT Multi-Stage (TEST)",
-      "subtitle": "Linux Provenance L=3 \u00b7 157 ATK / 120 BEN (Drakon + MicroAPT + memtrace.so)"
+      "subtitle": "Linux Provenance L=3 \u00b7 132 ATK / 120 BEN (Drakon + MicroAPT + memtrace.so)"
     }
   ]
 }

@@ -416,6 +416,7 @@ def _plot_cm(cm, labels, title, path, is_bin=False, figsize=(6.8, 6.4), fsize=10
             )
     plt.tight_layout()
     plt.savefig(path, dpi=180, bbox_inches="tight")
+    plt.show()
     plt.close(fig)
 
 _plot_cm(cm_bin, ["BENIGN", "MALICIOUS"], "Confusion Matrix\\nHierarchical MixHead — OpTC Binary", work_dir / "cm_dl_optc_binary.png", is_bin=True, figsize=(5.6, 5.6), fsize=13)
