@@ -51,9 +51,12 @@ DL/code/
   3. **Head 3 (Stage / Tactic Identification):** Phân loại chiến thuật MITRE ATT&CK.
 
 ### B. Mix-Head Self-Attention Transformer (`preprocess/model_mixhead_attention.py`)
-* **Thiết kế:** Tuân thủ nguyên lý Transformer từ Peter Bloem (`MultiHeadSelfAttention` kết hợp `bmm` và scaling dot-product).
+* **Kiến trúc chuẩn `HierarchicalMixHeadCausalHost` (`--arch hierarchical`, mặc định):**
+  1. **Tầng 1 — Intra-Line Multi-Head Self-Attention (Mỗi Line có nhiều Heads):** Giữ nguyên toàn bộ token trong từng Line (`E_incoming`, `E_parent`, `E_current`) thông qua `collate_hierarchical_batch` (không dùng `EmbeddingBag(mean)` làm phẳng sớm), chạy `TransformerCausalBlock` (`num_intra_heads = 4`) nội bộ cho từng Line rồi trích xuất $K=4$ vector head chuyên biệt mỗi Line qua `MultiHeadLinePooling` ($3 \times 4 = 12$ Line-Head tokens).
+  2. **Tầng 2 — Cross-Line Mix-Head Self-Attention:** 12 Line-Head tokens trao đổi thông tin chéo giữa 3 Lines qua `TransformerCausalBlock` (`num_heads = 4`, `blocks = 2`, công thức Peter Bloem), sau đó đi qua `IncrementalLearningAdapter` và 3 đầu ra đa nhiệm (`Binary`, `Scenario`, `MITRE Stage`).
+* **Bản tương thích cũ (`--arch flat`, `MixHeadSelfAttentionCausalHost`):** Giữ lại cơ chế `EmbeddingBag(mode='mean')` để tương thích các checkpoint cũ (`mixhead_attention_t4x2_full.pt`).
 * **Đặc tính hỗ trợ Incremental Learning:**
-  - Cơ chế `freeze_backbone()`: Đóng băng các tầng biểu diễn cơ sở khi chuyển sang miền mới (ATLASv2, THEIA), chỉ cập nhật các đầu phân loại bổ sung để triệt tiêu hiện tượng quên thảm khốc (Catastrophic Forgetting).
+  - Cơ chế `freeze_base_for_il()`: Đóng băng toàn bộ backbone (token embedding, intra-line attention, line pooling, cross-line blocks), chỉ giữ mở `il_adapter` và các task heads.
 
 ---
 

@@ -13,6 +13,7 @@ scratch/
 
 # Papers
 /paper*/
+/so-sanh
 
 # Agent, LLM & Tool metadata
 /.agent/
