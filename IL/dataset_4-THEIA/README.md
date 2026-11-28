@@ -16,21 +16,22 @@ Các cải tiến chuẩn hóa áp dụng từ **NDSS 2027 Theseus**, **REAPr**,
 - **Loại bỏ `.so` / dynamic linker nhiễu của OS (`os_shared_lib_noise`)**: Theo chứng minh thực nghiệm từ **MAGIC** (nút `/lib64/ld-linux-x86-64.so.2` có anomaly score `0.01`, không phân biệt được với benign) và **ATLASv2**, loại **1,050,433** sự kiện nạp `/etc/ld.so.cache` và thư viện hệ thống `/lib/*.so*`, `/usr/lib/*.so*` nhưng **giữ lại 100% `/tmp/memtrace.so`** của kẻ tấn công.
 - **Zero-Leakage Split & OpTC Vocab Alignment**:
   - Phân tách theo **cửa sổ thời gian 5s không giao nhau** (attack) / **block 60s** (benign), đảm bảo `0` overlap cửa sổ giữa `train`/`val`/`test`.
-  - Ánh xạ trực tiếp token tương đồng sang **10,499 ID gốc của OpTC (`dl_vocab.json`)** (chiếm ~56% lượt xuất hiện token trên THEIA), học mới **10,438 token Linux** chỉ từ tập `train`.
+  - Ánh xạ trực tiếp token tương đồng sang **10,499 ID gốc của OpTC (`dl_vocab.json`)** (chiếm ~56% lượt xuất hiện token trên THEIA), học mới **10,575 token Linux** chỉ từ tập `train` (tổng **21,074** tokens).
+  - Bổ sung theo dõi `EVENT_EXECUTE` theo thời gian thực (`runtime_exec_tracking=True`) loại bỏ hoàn toàn nhãn giả `fluxbox`/`dash` cũ và cân bằng burst trùng lặp chỉ trên `train` trong notebook Kaggle.
 
 ---
 
-## 2. Số Lượng Mẫu Đã Làm Sạch (580,048 Mẫu, 59 Shards)
+## 2. Số Lượng Mẫu Đã Làm Sạch (580,048 Mẫu, 60 Shards)
 
-| Phân loại | Tổng cộng | Train (41 shards) | Val (6 shards) | Test (12 shards) | Ghi chú |
+| Phân loại | Tổng cộng | Train (42 shards) | Val (6 shards) | Test (12 shards) | Ghi chú |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Tổng sự kiện đã trích xuất** | **580,048** | **408,633** | **56,838** | **114,577** | Không chứa `fail`, `contaminated`, OS `.so` |
-| **Benign (`0`)** | 513,606 | 361,312 | 50,735 | 101,559 | Lấy mẫu ~2.15% trên toàn T3 sạch |
-| **Attack (`1` - REAPr Success)** | **66,442** | **47,321** | **6,103** | **13,018** | Gồm `3.3_success` (1,314) + `3.11_success` (65,128) |
-| **Stage 1: Initial Compromise** | **754** | **551** | **57** | **146** | Delivery (`141.43.176.203`, `146.153.68.151`), `pass_mgr`, `gtcache`/`profile` drop |
-| **Stage 2: Execution & PrivEsc** | **116** | **82** | **13** | **21** | `/dev/glx_alsa_675`, `/tmp/memtrace.so`, thực thi `profile`/`gtcache`/`mail`, staging `/var/log/{xdev,wdev}` |
-| **Stage 3: Discovery & Recon** | **65,230** | **46,467** | **6,001** | **12,762** | Micro APT portscan, `/etc/passwd`, `/etc/group`, `/proc/*/stat`, `/proc/*/maps`, `uname` |
-| **Stage 4: C2 & Exfiltration** | **342** | **221** | **32** | **89** | Beacon tới C2 thực sự (`161.116.88.72:80`, `149.52.198.23:80`) |
+| **Tổng sự kiện đã trích xuất** | **580,048** | **410,576** | **55,843** | **113,629** | Không chứa `fail`, `contaminated`, OS `.so`; cập nhật exec runtime |
+| **Benign (`0`)** | 513,606 | 361,439 | 50,719 | 101,448 | Lấy mẫu ~2.15% trên toàn T3 sạch |
+| **Attack (`1` - REAPr Success)** | **66,442** | **49,137** | **5,124** | **12,181** | Khớp `66,475/66,992` REAPr (`517` vắng trong Parquet/CSV), trừ `33` OS `.so` |
+| **Stage 1: Initial Compromise** | **543** | **463** | **21** | **59** | Delivery (`141.43.176.203`, `146.153.68.151` Sc1), `pass_mgr`, `firefox`/`profile` drop |
+| **Stage 2: Execution & PrivEsc** | **212** | **143** | **30** | **39** | `/dev/glx_alsa_675`, `/tmp/memtrace.so`, `/proc/*/maps`+`/task`, `/var/log`/`/tmp` staging, `profile`/`gtcache`/`mail` |
+| **Stage 3: Discovery & Recon** | **65,134** | **48,171** | **5,007** | **11,956** | Micro APT portscan (`NA:0`), `/etc/passwd`, `/etc/group`, `/proc/*/stat`, `uname` (`fallback=0`) |
+| **Stage 4: C2 & Exfiltration** | **553** | **360** | **66** | **127** | C2 thực (`161.116.88.72:80`, `149.52.198.23:80`, và `gtcache -> 146.153.68.151:80` ở 3.11) |
 
 ---
 
@@ -52,7 +53,7 @@ Các cải tiến chuẩn hóa áp dụng từ **NDSS 2027 Theseus**, **REAPr**,
 4. **Experience Replay + LwF Logit Distillation + Đánh giá Kép Trên Kaggle (`OptC Test` + `THEIA Test`)**:
    - Đóng gói sẵn **`optc_replay_train.pt` (100,000 mẫu train OpTC phân tầng đủ cả 8 stage, `18.23 MB`)**, **`optc_val_eval.pt` (50,000 mẫu val OpTC phân tầng đủ cả 8 stage, `7.22 MB`)** và **toàn bộ 125 shards `optc_test_shards/` (1,249,689 mẫu test OpTC)**.
    - Mỗi step trộn **384 mẫu THEIA + 128 mẫu OpTC Replay** kèm **MSE Logit Distillation** bám sát logits teacher OpTC (`t_bin, t_sc, t_st`).
-   - Chạy 1 lần duy nhất trên Kaggle xuất đồng thời metric **THEIA Test (114,577 mẫu)**, **Backward Transfer (BWT Before vs After IL trên toàn bộ 1,249,689 mẫu OpTC Test)** và forensic traceback ZIP.
+- **Dual-Domain Evaluation + Backward Transfer (`BWT`)**: Chạy 1 lần duy nhất trên Kaggle xuất đồng thời metric **THEIA Test (113,629 mẫu, kèm Seen vs. Unseen Triplet audit)**, **Backward Transfer (BWT Before vs After IL trên toàn bộ 1,249,689 mẫu OpTC Test)** và forensic traceback ZIP.
 
 ---
 
@@ -77,14 +78,14 @@ IL/dataset_4-THEIA/
 │       ├── THEIA-MixHead-IL.ipynb
 │       └── pack_kaggle_theia_il.py
 └── output/
-    ├── dl_shards/                       # 59 THEIA shards + extended_dl_vocab.json (20,937 tokens) + split_manifest.json
+    ├── dl_shards/                       # 60 THEIA shards + extended_dl_vocab.json (21,074 tokens) + split_manifest.json
     ├── optc_il_eval/                    # optc_replay_train.pt (18.23 MB) + optc_val_eval.pt (7.22 MB) + manifest
-    ├── theia_dl_shards.zip              # Standalone shards zip (25.82 MB)
+    ├── theia_dl_shards.zip              # Standalone shards zip (25.90 MB)
     └── kaggle/
-        └── kaggle_theia_upload.zip      # Full Dual-Domain Kaggle bundle zip (58.42 MB, gồm 125 OpTC test shards)
+        └── kaggle_theia_upload.zip      # Full Dual-Domain Kaggle bundle zip (58.50 MB, gồm 125 OpTC test shards)
 ```
 
 ### Chạy trên Kaggle
-1. Upload `IL/dataset_4-THEIA/output/kaggle/kaggle_theia_upload.zip` (`58.42 MB`, chứa sẵn THEIA shards, OpTC Replay/Val, **toàn bộ 125 OpTC test shards**, checkpoint `mixhead_attention_t4x2_full.pt`, và notebook) làm Kaggle Dataset.
+1. Upload `IL/dataset_4-THEIA/output/kaggle/kaggle_theia_upload.zip` (`58.50 MB`, chứa sẵn THEIA shards, OpTC Replay/Val, **toàn bộ 125 OpTC test shards**, checkpoint `mixhead_attention_t4x2_full.pt`, và notebook) làm Kaggle Dataset.
 2. Mở notebook `IL/dataset_4-THEIA/code/kaggle/THEIA-MixHead-IL.ipynb` trên GPU (`T4 x 2` hoặc `P100`).
 3. Chọn **Run All** — kết quả THEIA Test, **Backward Transfer trên 1,249,689 mẫu OpTC Test**, checkpoint tốt nhất `theia_mixhead_il_best.pt` và forensic error traceback sẽ tự động đóng gói thành `/kaggle/working/theia_traceback_results.zip`.

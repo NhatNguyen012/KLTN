@@ -27,13 +27,13 @@ Theo khuyến cáo của **REAPr Ground Truth** (`theia_edge_labels.tar.gz`, `th
 
 | Tác nhân / Hạng mục | ATLASv2 (Domain 1) | THEIA Sạch Mới (Domain 2) | Ghi chú |
 | :--- | :--- | :--- | :--- |
-| **Tổng sự kiện trích xuất** | 532,873 | **580,048** (từ 25.09M T3) | Sort T3, giữ `EVENT_CLONE`/`UNLINK` |
-| **Benign (`0`)** | 529,220 | **513,606** (361,312 train / 50,735 val / 101,559 test) | Sạch, không dính Section 4.6 |
-| **Attack (`1` - Thành công)** | 3,653 | **66,442** (47,321 train / 6,103 val / 13,018 test) | Nhiều hơn ~18 lần ATLASv2 |
-| **Stage 1: Initial Compromise** | 212 (145 train) | **754** (**551** train / 57 val / 146 test) | Delivery (`141.43.176.203`, `146.153.68.151`), `pass_mgr`, payload write |
-| **Stage 2: Execution & PrivEsc** | 220 (51 train) | **116** (**82** train / 13 val / 21 test) | `/dev/glx_alsa_675`, `/tmp/memtrace.so`, execute `profile`/`gtcache`/`mail` |
-| **Stage 3: Discovery & Recon** | 86 (46 train) | **65,230** (**46,467** train / 6,001 val / 12,762 test) | Portscan nội bộ, `/etc/passwd`, `/etc/group`, `/proc/*/stat`, `/proc/*/maps` |
-| **Stage 4: C2 & Exfiltration** | 3,135 (1,672 train) | **342** (**221** train / 32 val / 89 test) | C2 thực (`161.116.88.72:80`, `149.52.198.23:80`) |
+| **Tổng sự kiện trích xuất** | 532,873 | **580,048** (từ 25.09M T3) | Sort T3, giữ `EVENT_CLONE`/`UNLINK`, cập nhật `EVENT_EXECUTE` runtime |
+| **Benign (`0`)** | 529,220 | **513,606** (361,439 train / 50,719 val / 101,448 test) | Sạch, không dính Section 4.6 |
+| **Attack (`1` - Thành công)** | 3,653 | **66,442** (49,137 train / 5,124 val / 12,181 test) | Khớp `66,475/66,992` REAPr (`517` vắng trong Parquet/CSV), trừ `33` OS `.so` |
+| **Stage 1: Initial Compromise** | 212 (145 train) | **543** (**463** train / 21 val / 59 test) | Delivery (`141.43.176.203`, `146.153.68.151` Sc1), `pass_mgr`, payload drop |
+| **Stage 2: Execution & PrivEsc** | 220 (51 train) | **212** (**143** train / 30 val / 39 test) | `/dev/glx_alsa_675`, `/tmp/memtrace.so`, `/proc/*/maps`+`/task`, staging `/var/log`/`/tmp`, execute `profile`/`gtcache`/`mail` |
+| **Stage 3: Discovery & Recon** | 86 (46 train) | **65,134** (**48,171** train / 5,007 val / 11,956 test) | Portscan nội bộ (`NA:0`), `/etc/passwd`, `/etc/group`, `/proc/*/stat`, `uname` (`fallback=0`) |
+| **Stage 4: C2 & Exfiltration** | 3,135 (1,672 train) | **553** (**360** train / 66 val / 127 test) | C2 thực (`161.116.88.72:80`, `149.52.198.23:80`, và `gtcache -> 146.153.68.151:80` ở 3.11) |
 
 ---
 

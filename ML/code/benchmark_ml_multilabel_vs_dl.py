@@ -19,9 +19,19 @@ import time
 import zipfile
 
 import lightgbm as lgb
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 from scipy import sparse
-from sklearn.metrics import classification_report, f1_score, precision_recall_fscore_support
+from sklearn.metrics import (
+    average_precision_score,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+    precision_recall_fscore_support,
+    roc_auc_score,
+)
 import torch
 
 ROOT = Path("/mnt/SSD_Data/optc")
@@ -32,6 +42,82 @@ OUT_DIR = ROOT / "ML/code/output/multilabel_benchmark"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 N_JOBS = 12
+
+
+def _plot_cm(
+    cm: np.ndarray,
+    labels: list[str],
+    title: str,
+    path: Path,
+    is_bin: bool = False,
+    figsize: tuple[float, float] = (6.8, 6.4),
+    fsize: int = 10,
+) -> None:
+    fig, ax = plt.subplots(figsize=figsize, dpi=180)
+    ax.imshow(np.log1p(cm), cmap="Blues")
+    n = len(labels)
+    ax.set_xticks(range(n))
+    ax.set_yticks(range(n))
+    ax.set_xticklabels(
+        labels,
+        rotation=0 if is_bin else 30,
+        ha="center" if is_bin else "right",
+        fontsize=10 if is_bin else 9,
+    )
+    ax.set_yticklabels(labels, fontsize=10 if is_bin else 9)
+    ax.set_xlabel("Predicted Label", fontsize=12)
+    ax.set_ylabel("Actual Label", fontsize=12)
+    ax.set_title(title, fontsize=13, pad=12)
+    tags = [["TN", "FP"], ["FN", "TP"]]
+    for r in range(n):
+        for c in range(n):
+            v = int(cm[r, c])
+            txt = f"{tags[r][c]} = {v:,}" if is_bin else (f"{v:,}" if v > 0 else "0")
+            ax.text(
+                c,
+                r,
+                txt,
+                ha="center",
+                va="center",
+                color="black",
+                fontsize=fsize,
+                bbox=dict(
+                    boxstyle="round,pad=0.3" if is_bin else "round,pad=0.22",
+                    facecolor="#f2f4f7",
+                    edgecolor="#555555",
+                    linewidth=0.7,
+                    alpha=0.92,
+                )
+                if (is_bin or v > 0)
+                else None,
+            )
+    plt.tight_layout()
+    plt.savefig(path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+
+def _calibrate_threshold(y_true: np.ndarray, probs: np.ndarray, max_fpr: float = 0.01) -> float:
+    best_key = (-1.0, -1.0, -1.0)
+    best_thr, best_f1 = 0.50, 0.0
+    for thr in np.linspace(0.05, 0.95, 91):
+        preds = (probs >= thr).astype(np.int32)
+        fp = int(((preds == 1) & (y_true == 0)).sum())
+        tn = int(((preds == 0) & (y_true == 0)).sum())
+        fpr = fp / max(1, fp + tn)
+        f1 = float(f1_score(y_true, preds, zero_division=0))
+        if fpr <= max_fpr:
+            key = (round(f1, 6), -fpr, -abs(float(thr) - 0.50))
+            if key > best_key:
+                best_key = key
+                best_f1 = f1
+                best_thr = float(thr)
+    if best_key[0] < 0:
+        for thr in np.linspace(0.05, 0.95, 91):
+            f1 = float(f1_score(y_true, (probs >= thr).astype(np.int32), zero_division=0))
+            if f1 > best_f1:
+                best_f1 = f1
+                best_thr = float(thr)
+    return float(best_thr)
 
 
 def samples_to_csr_multitask(samples: list[dict], vocab_size: int) -> tuple[sparse.csr_matrix, np.ndarray, np.ndarray, np.ndarray]:
@@ -178,12 +264,19 @@ def run_domain_benchmark(
     )
     mc_train_s = round(time.time() - t0, 2)
 
+    pb_va = m_bin.predict(x_va, n_jobs=N_JOBS)
+    thr_val = _calibrate_threshold(yb_va, pb_va, max_fpr=0.01)
+
     pb_mc = m_bin.predict(x_te, n_jobs=N_JOBS)
     pred_bin_mc = (pb_mc >= 0.5).astype(np.int32)
+    pred_bin_cal = (pb_mc >= thr_val).astype(np.int32)
     pred_sc_mc = m_sc.predict(x_te, n_jobs=N_JOBS).argmax(axis=-1)
     pred_st_mc = m_st.predict(x_te, n_jobs=N_JOBS).argmax(axis=-1)
 
     p_b, r_b, f1_b, _ = precision_recall_fscore_support(yb_te, pred_bin_mc, average="binary", zero_division=0)
+    p_c, r_c, f1_c, _ = precision_recall_fscore_support(yb_te, pred_bin_cal, average="binary", zero_division=0)
+    pr_auc_b = float(average_precision_score(yb_te, pb_mc))
+    roc_auc_b = float(roc_auc_score(yb_te, pb_mc))
     sc_rep = classification_report(
         ysc_te_d, pred_sc_mc,
         labels=list(range(len(sc_classes))),
@@ -199,6 +292,29 @@ def run_domain_benchmark(
     # Cross-model contradiction rate (e.g. Binary says Attack while Stage says Benign, or vice versa)
     mc_contradictions = int(((pred_bin_mc == 1) & (pred_st_mc == 0)).sum() + ((pred_bin_mc == 0) & (pred_st_mc != 0)).sum())
     mc_exact_joint = float(((pred_bin_mc == yb_te) & (pred_sc_mc == ysc_te_d) & (pred_st_mc == yst_te_d)).mean())
+
+    # Audit Seen vs. Unseen triplets on Test attacks
+    train_atk_keys = {
+        (tuple(s["incoming_ids"]), tuple(s["parent_ids"]), tuple(s["current_ids"]))
+        for s in train_s if int(s["is_malicious"]) == 1
+    }
+    seen_pos = [
+        i for i, s in enumerate(test_s)
+        if int(s["is_malicious"]) == 1 and (tuple(s["incoming_ids"]), tuple(s["parent_ids"]), tuple(s["current_ids"])) in train_atk_keys
+    ]
+    unseen_pos = [
+        i for i, s in enumerate(test_s)
+        if int(s["is_malicious"]) == 1 and (tuple(s["incoming_ids"]), tuple(s["parent_ids"]), tuple(s["current_ids"])) not in train_atk_keys
+    ]
+    seen_unseen_audit = {
+        "train_unique_attack_triplets": len(train_atk_keys),
+        "test_attack_seen_in_train": len(seen_pos),
+        "test_attack_unseen_in_train": len(unseen_pos),
+        "seen_binary_recall": round(float(pred_bin_mc[seen_pos].mean()), 6) if seen_pos else 0.0,
+        "unseen_binary_recall": round(float(pred_bin_mc[unseen_pos].mean()), 6) if unseen_pos else 0.0,
+        "seen_stage_acc": round(float((pred_st_mc[seen_pos] == yst_te_d[seen_pos]).mean()), 6) if seen_pos else 0.0,
+        "unseen_stage_acc": round(float((pred_st_mc[unseen_pos] == yst_te_d[unseen_pos]).mean()), 6) if unseen_pos else 0.0,
+    }
 
     # ── 2. True Multi-Label One-vs-Rest LightGBM (1 binary ensemble per label independently) ──
     # Multi-label matrix: [is_malicious] + [one-hot scenarios] + [one-hot stages]
@@ -244,37 +360,94 @@ def run_domain_benchmark(
     ovr_sc_macro_thr = float(f1_score(y_ml_te[:, 1 : 1 + len(sc_classes)], ovr_preds[:, 1 : 1 + len(sc_classes)], average="macro", zero_division=0))
     ovr_st_macro_thr = float(f1_score(y_ml_te[:, 1 + len(sc_classes) :], st_slice, average="macro", zero_division=0))
 
-    # Error traceback sample for stage mismatches
+    # Full Multi-Task Error Traceback (FP, FN, Scenario Errors, Stage Errors) + Legacy Stage Traceback
     st_errors = []
+    fp_errors, fn_errors, sc_errors = [], [], []
     for idx in range(len(test_s)):
-        if pred_st_mc[idx] != yst_te_d[idx]:
-            s = test_s[idx]
-            st_errors.append({
-                "test_index": idx,
-                "true_stage": st_names[st_classes[int(yst_te_d[idx])]],
-                "pred_stage_multiclass": st_names[st_classes[int(pred_st_mc[idx])]],
-                "true_binary": int(yb_te[idx]),
-                "pred_binary": int(pred_bin_mc[idx]),
-                "E_incoming": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("incoming_ids", [])],
-                "E_parent": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("parent_ids", [])],
-                "E_current": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("current_ids", [])],
-            })
-            if len(st_errors) >= 200:
-                break
+        need_fp = pred_bin_cal[idx] == 1 and yb_te[idx] == 0 and len(fp_errors) < 250
+        need_fn = pred_bin_cal[idx] == 0 and yb_te[idx] == 1 and len(fn_errors) < 250
+        need_sc = pred_sc_mc[idx] != ysc_te_d[idx] and len(sc_errors) < 250
+        need_st = pred_st_mc[idx] != yst_te_d[idx] and len(st_errors) < 250
+        if not (need_fp or need_fn or need_sc or need_st):
+            continue
+        s = test_s[idx]
+        rec = {
+            "test_index": idx,
+            "event_uuid": s.get("event_uuid", ""),
+            "true_binary": int(yb_te[idx]),
+            "pred_binary": int(pred_bin_cal[idx]),
+            "pred_prob": round(float(pb_mc[idx]), 6),
+            "true_scenario": sc_names[sc_classes[int(ysc_te_d[idx])]],
+            "pred_scenario": sc_names[sc_classes[int(pred_sc_mc[idx])]],
+            "true_stage": st_names[st_classes[int(yst_te_d[idx])]],
+            "pred_stage_multiclass": st_names[st_classes[int(pred_st_mc[idx])]],
+            "E_incoming": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("incoming_ids", [])],
+            "E_parent": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("parent_ids", [])],
+            "E_current": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("current_ids", [])],
+        }
+        if need_fp:
+            fp_errors.append(dict(rec, error_type="FP"))
+        if need_fn:
+            fn_errors.append(dict(rec, error_type="FN"))
+        if need_sc:
+            sc_errors.append(dict(rec, error_type="SCENARIO_ERR"))
+        if need_st:
+            st_errors.append(dict(rec, error_type="STAGE_ERR"))
     (OUT_DIR / f"{name.lower()}_ml_stage_error_traceback.json").write_text(
-        json.dumps(st_errors, indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(st_errors[:200], indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    (OUT_DIR / f"{name.lower()}_ml_error_traceback.json").write_text(
+        json.dumps({
+            "dataset": name,
+            "val_calibrated_thr": thr_val,
+            "false_positives": fp_errors,
+            "false_negatives": fn_errors,
+            "scenario_errors": sc_errors,
+            "stage_errors": st_errors,
+        }, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    if name == "OpTC":
+        models_dir = OUT_DIR / "models"
+        models_dir.mkdir(parents=True, exist_ok=True)
+        m_bin.save_model(str(models_dir / "ml_optc_binary.txt"))
+        m_sc.save_model(str(models_dir / "ml_optc_scenario.txt"))
+        m_st.save_model(str(models_dir / "ml_optc_stage.txt"))
+        (models_dir / "ml_optc_meta.json").write_text(
+            json.dumps({
+                "vocab_size": int(vocab_size),
+                "sc_classes": [int(c) for c in sc_classes],
+                "st_classes": [int(c) for c in st_classes],
+                "val_calibrated_thr": float(thr_val),
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        cm_bin = confusion_matrix(yb_te, pred_bin_cal, labels=[0, 1])
+        cm_sc = confusion_matrix(ysc_te_d, pred_sc_mc, labels=list(range(len(sc_classes))))
+        cm_st = confusion_matrix(yst_te_d, pred_st_mc, labels=list(range(len(st_classes))))
+        _plot_cm(cm_bin, ["BENIGN", "MALICIOUS"], "Confusion Matrix\nLightGBM Multi-Task — OpTC Binary", OUT_DIR / "cm_ml_optc_binary.png", is_bin=True, figsize=(5.6, 5.6), fsize=13)
+        _plot_cm(cm_sc, [sc_names[c] for c in sc_classes], "Confusion Matrix\nLightGBM Multi-Task — OpTC Scenario", OUT_DIR / "cm_ml_optc_scenario.png", figsize=(6.8, 6.4), fsize=10)
+        _plot_cm(cm_st, [st_names[c] for c in st_classes], "Confusion Matrix\nLightGBM Multi-Task — OpTC Stage", OUT_DIR / "cm_ml_optc_stage.png", figsize=(9.5, 8.8), fsize=8)
 
     res = {
         "dataset": name,
         "counts": {"train": len(train_s), "val": len(val_s), "test": len(test_s), "vocab": vocab_size},
+        "seen_vs_unseen_attack_audit": seen_unseen_audit,
         "separate_multiclass_lgbm": {
             "num_separate_models": 3,
             "total_trees": int(m_bin.num_trees() + m_sc.num_trees() * len(sc_classes) + m_st.num_trees() * len(st_classes)),
             "train_seconds": mc_train_s,
+            "val_calibrated_thr": thr_val,
             "binary_precision": float(p_b),
             "binary_recall": float(r_b),
             "binary_f1": float(f1_b),
+            "binary_precision_val_thr": float(p_c),
+            "binary_recall_val_thr": float(r_c),
+            "binary_f1_val_thr": float(f1_c),
+            "pr_auc": pr_auc_b,
+            "roc_auc": roc_auc_b,
             "scenario_macro_f1": float(sc_rep["macro avg"]["f1-score"]),
             "stage_macro_f1": float(st_rep["macro avg"]["f1-score"]),
             "stage_weighted_f1": float(st_rep["weighted avg"]["f1-score"]),
@@ -322,6 +495,26 @@ def main() -> None:
     summary = {"theia": th_res, "optc": op_res}
     (OUT_DIR / "ml_multilabel_vs_dl_benchmark.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("Saved benchmark summary to", OUT_DIR / "ml_multilabel_vs_dl_benchmark.json")
+
+    zip_path = OUT_DIR / "optc_ml_results.zip"
+    bundle = [
+        OUT_DIR / "ml_multilabel_vs_dl_benchmark.json",
+        OUT_DIR / "optc_ml_error_traceback.json",
+        OUT_DIR / "optc_ml_stage_error_traceback.json",
+        OUT_DIR / "theia_ml_error_traceback.json",
+        OUT_DIR / "cm_ml_optc_binary.png",
+        OUT_DIR / "cm_ml_optc_scenario.png",
+        OUT_DIR / "cm_ml_optc_stage.png",
+        OUT_DIR / "models/ml_optc_binary.txt",
+        OUT_DIR / "models/ml_optc_scenario.txt",
+        OUT_DIR / "models/ml_optc_stage.txt",
+        OUT_DIR / "models/ml_optc_meta.json",
+    ]
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for fp in bundle:
+            if fp.is_file():
+                zf.write(fp, arcname=str(fp.relative_to(OUT_DIR)))
+    print(f"Created OpTC ML bundle -> {zip_path} ({zip_path.stat().st_size / (1024*1024):.2f} MB)")
 
 
 if __name__ == "__main__":
