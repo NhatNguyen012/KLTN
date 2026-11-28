@@ -207,3 +207,47 @@ def collate_causal_batch(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]
         "target_scenario": torch.tensor(labels_sc, dtype=torch.long),
         "target_stage": torch.tensor(labels_st, dtype=torch.long),
     }
+
+
+def collate_hierarchical_batch(
+    batch: List[Dict[str, Any]],
+    max_tokens_per_line: int = 256,
+) -> Dict[str, Any]:
+    """Collates samples into tight per-line padded tensors [(ids_l, mask_l) for l in 0..2].
+
+    Each of the 3 Causal Lines (incoming_ids, parent_ids, current_ids) is padded ONLY
+    to its own max token count within the batch so short lines (incoming/parent) never
+    pay quadratic padding overhead for long current command lines.
+    """
+    b = len(batch)
+    step_keys = ("incoming_ids", "parent_ids", "current_ids")
+
+    per_line_tensors = []
+    for k in step_keys:
+        max_len = max((len(sample[k]) for sample in batch), default=1)
+        max_len = max(1, max_len)
+        if max_tokens_per_line > 0 and max_len > max_tokens_per_line:
+            max_len = max_tokens_per_line
+
+        ids_t = torch.zeros((b, max_len), dtype=torch.long)
+        mask_t = torch.zeros((b, max_len), dtype=torch.bool)
+        for i, sample in enumerate(batch):
+            ids = sample[k] or [2]
+            if len(ids) > max_len:
+                ids = ids[:max_len]
+            n_tok = len(ids)
+            ids_t[i, :n_tok] = torch.tensor(ids, dtype=torch.long)
+            mask_t[i, :n_tok] = True
+        per_line_tensors.append((ids_t, mask_t))
+
+    labels_bin = [float(sample["is_malicious"]) for sample in batch]
+    labels_sc = [int(sample["scenario_id"]) for sample in batch]
+    labels_st = [int(sample["stage_id"]) for sample in batch]
+
+    return {
+        "per_line_inputs": tuple(per_line_tensors),
+        "batch_size": b,
+        "target_binary": torch.tensor(labels_bin, dtype=torch.float),
+        "target_scenario": torch.tensor(labels_sc, dtype=torch.long),
+        "target_stage": torch.tensor(labels_st, dtype=torch.long),
+    }

@@ -60,6 +60,12 @@ This map covers the ATLASv2 DL investigation (2026-11-11).
 | `Openstack/KLTN/scripts/build_optc_seed02_bundle.py` | Packages validated `optc-seed02-host-ml-v1` immutable `bundle.v2` for Windows endpoint ML (`kltn-agent`). |
 | `Openstack/KLTN/docs/LOG_AND_DETECTION_POLICY.md` | Active architecture, endpoint ML vs central DL split, edge filtering/forwarding policy, and Neutron `kltn-quarantine` isolation specification. |
 | `Openstack/KLTN/ansible/deploy-endpoint-offline.yml` | Airgapped deployment playbook pushing updated `agent.py`, `kltn_features`, per-OS ML bundles (`host-ml-il3-20261114` Linux, `optc-seed02-host-ml-v1` Windows), and filtered Fluent Bit policy without `apt`/`pip` Internet checks. |
+| `DL/code/preprocess/model_mixhead_attention.py` | Defines `HierarchicalMixHeadCausalHost` (`Intra-Line` Multi-Head Self-Attention + `MultiHeadLinePooling` extracting $K=4$ heads per Line $\rightarrow 3K=12$ Cross-Line Mix-Head tokens + `IL` adapter + 3 task heads) alongside legacy `MixHeadSelfAttentionCausalHost`. |
+| `DL/code/preprocess/causal_dataset.py` | `CausalTripletDataset`, `TokenVocabulary`, `collate_causal_batch` (legacy flat), and `collate_hierarchical_batch` (tight per-line padded token tensors preserving every token in each of the 3 Causal Lines). |
+| `DL/code/preprocess/trainer.py` | `MultiTaskLoss` and `MultiTaskTrainer` supporting both hierarchical `per_line_inputs` and legacy `EmbeddingBag` batches with optional FP16 AMP (`use_amp`). |
+| `DL/code/preprocess/train_mixhead_attention.py` | DDP CLI trainer defaulting to `--arch hierarchical` with `--num-intra-heads`, `--num-line-heads`, `--amp`, `CosineAnnealingLR`, and `--max-train-shards`/`--max-val-shards` local smoke controls. |
+| `DL/code/kaggle/generate_kaggle_notebook_mixhead.py` | Generates `DL/code/kaggle/Mix-Head.ipynb` for Dual T4 full-corpus training (`mixhead_hierarchical_t4x2_full.pt`), 1.25M Test evaluation, Confusion Matrices, Hierarchical Attention maps, and `mixhead_hierarchical_error_traceback.json`; bundled by `pack_kaggle_causal_bilstm.py` into `DL/code/kaggle/kaggle_upload.zip`. |
+| `ML/code/benchmark_ml_multilabel_vs_dl.py` | Evaluates LightGBM Multi-Class (`3` separate models) and Multi-Label One-vs-Rest (`14`/`9` binary ensembles) on OpTC (`1.25M` Test) and THEIA (`114.6k` Test), exporting metrics and stage error tracebacks under `ML/code/output/multilabel_benchmark/`. |
 
 Existing run directories and source datasets are preserved. Research experiments use
 new output directories and never overwrite earlier checkpoints.

@@ -111,25 +111,41 @@ SHARED_HOST_GUI_PROCS: Set[str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Attacker Infrastructure & Semantic Artifacts
+# Attacker Infrastructure & Semantic Artifacts (Audited vs DARPA E3 Ground Truth)
 # ---------------------------------------------------------------------------
+# Initial exploit webservers & shellcode delivery (Attack 3.3 gatech.edu & 3.11)
 INITIAL_DELIVERY_IPS: Set[str] = {
-    "141.43.176.203",  # Malicious ad server (gatech.edu malvertising)
-    "146.153.68.151",  # THEIA Drakon/Extension payload dropper server
+    "141.43.176.203",  # Malicious ad shellcode server (www.gatech.edu exploit in 3.3 & 3.11)
+    "104.228.117.212", # Exploit webserver www.gatech.edu (DARPA 3.3.3 / 3.11.3; omitted from Parquet Netflow)
 }
 
+# Dual-role Drakon server: Stage 1 loaderDrakon delivery for `firefox` (3.3), Stage 4 C2 for `gtcache` (3.11.5)
+CONDITIONAL_C2_OR_DELIVERY_IPS: Set[str] = {
+    "146.153.68.151",
+}
+
+# Pure active C2 consoles/listeners verified in REAPr success chains
 C2_IPS: Set[str] = {
-    "161.116.88.72",   # Drakon C2 operator console (Attack 3.3)
-    "149.52.198.23",   # Micro APT C2 listener (Attack 3.11)
-    "5.214.163.155",   # TRACE/related C2 server
-    "61.130.69.232",   # Dropper C2 infrastructure
+    "161.116.88.72",   # Drakon C2 operator console (Attack 3.3 -> `profile`)
+    "149.52.198.23",   # Micro APT C2 listener (Attack 3.11 -> `mail`)
+}
+
+# Stage 2 libdrakon.so staging/dropper server (not active C2; 0 Parquet Netflow rows)
+STAGE2_DROPPER_IPS: Set[str] = {
+    "5.214.163.155",
+}
+
+# Failed `theia_3.3_fail_allstate` exploit infrastructure (excluded alongside REAPr fail edges)
+EXCLUDED_FAIL_IPS: Set[str] = {
+    "61.130.69.232",   # shellcode_server (www.allstate.com crash, Attack 3.3 fail)
+    "145.199.103.57",  # webserver (www.allstate.com)
 }
 
 RECON_EXTERNAL_IPS: Set[str] = {
-    "7.149.198.40",    # External probe target hit by `profile (deleted)` on Apr 11
+    "7.149.198.40",    # netrecon probe target (`L2>nrtcp 7.149.198.40 80`) by `profile (deleted)`
 }
 
-KNOWN_C2_IPS: Set[str] = INITIAL_DELIVERY_IPS | C2_IPS | RECON_EXTERNAL_IPS
+KNOWN_C2_IPS: Set[str] = INITIAL_DELIVERY_IPS | CONDITIONAL_C2_OR_DELIVERY_IPS | C2_IPS | STAGE2_DROPPER_IPS | RECON_EXTERNAL_IPS
 
 MALICIOUS_IMPLANT_NAMES: Set[str] = {
     "profile",
@@ -149,18 +165,20 @@ ATTACKER_SHELL_NAMES: Set[str] = {
     "uname",
 }
 
+# Target paths under `/proc/<pid>/maps` and `/proc/<pid>/task` read by `gtcache` before `inject` -> Stage 2
+INJECTION_PROC_SUFFIXES = ("/maps", "/task")
+
+# Staging directories opened/written during implant deployment (`/var/log/{xdev,wdev,mail}`, `/tmp/memtrace.so`) -> Stage 2
+IMPLANT_STAGING_DIRS = ("/var/log", "/tmp")
+
+# Genuine host/system enumeration artifacts -> Stage 3
 DISCOVERY_PATHS = (
     "/etc/passwd",
     "/etc/group",
-    "/proc/",
-    "/stat",
-    "/maps",
     "/sys/devices/system/cpu",
     "/bin/uname",
-    "/var/log",
-    "/tmp",
-    "/dev/urandom",
-    "/dev/null",
+    "/proc",
+    "/stat",
 )
 
 # Standard OpTC `PORT_ROLE_MAP` alignment for cross-domain transfer

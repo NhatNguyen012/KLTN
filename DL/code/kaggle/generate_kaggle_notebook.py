@@ -425,6 +425,48 @@ cells = [
             "print(f'Predicted Scenario       : {SCENARIO_MAP[sc_pred]}')\n",
             "print(f'Predicted MITRE Tactic   : {STAGE_MAP[st_pred]}')"
         ]
+    },
+    {
+        "cell_type": "code",
+        "execution_count": None,
+        "metadata": {},
+        "outputs": [],
+        "source": [
+            "# 8. Export Forensic Error Traceback & Results ZIP Bundle\n",
+            "import json, zipfile\n",
+            "\n",
+            "work_dir = Path('/kaggle/working') if Path('/kaggle/working').exists() else Path('/mnt/SSD_Data/optc/DL/code/output')\n",
+            "id2tok = {v: k for k, v in vocab.tok2id.items()} if hasattr(vocab, 'tok2id') else {}\n",
+            "fp_list, fn_list, st_err_list = [], [], []\n",
+            "for idx, (bt, bp, sct, scp, stt, stp) in enumerate(zip(y_bin_true, y_bin_pred, y_sc_true, y_sc_pred, y_st_true, y_st_pred)):\n",
+            "    if len(fp_list) >= 300 and len(fn_list) >= 300 and len(st_err_list) >= 300:\n",
+            "        break\n",
+            "    s = val_ds[idx]\n",
+            "    rec = {\n",
+            "        'val_index': idx,\n",
+            "        'true_binary': int(bt), 'pred_binary': int(bp),\n",
+            "        'true_scenario': SCENARIO_MAP.get(int(sct), str(sct)), 'pred_scenario': SCENARIO_MAP.get(int(scp), str(scp)),\n",
+            "        'true_stage': STAGE_MAP.get(int(stt), str(stt)), 'pred_stage': STAGE_MAP.get(int(stp), str(stp)),\n",
+            "        'E_incoming': [id2tok.get(int(t), f'<id:{t}>') for t in s.get('incoming_ids', [])],\n",
+            "        'E_parent': [id2tok.get(int(t), f'<id:{t}>') for t in s.get('parent_ids', [])],\n",
+            "        'E_current': [id2tok.get(int(t), f'<id:{t}>') for t in s.get('current_ids', [])],\n",
+            "    }\n",
+            "    if bp == 1 and bt == 0 and len(fp_list) < 300:\n",
+            "        fp_list.append(dict(rec, error_type='FP'))\n",
+            "    elif bp == 0 and bt == 1 and len(fn_list) < 300:\n",
+            "        fn_list.append(dict(rec, error_type='FN'))\n",
+            "    if int(stp) != int(stt) and len(st_err_list) < 300:\n",
+            "        st_err_list.append(dict(rec, error_type='STAGE_ERR'))\n",
+            "\n",
+            "trace_path = work_dir / 'bilstm_error_traceback.json'\n",
+            "trace_path.write_text(json.dumps({'false_positives': fp_list, 'false_negatives': fn_list, 'stage_errors': st_err_list}, indent=2, ensure_ascii=False))\n",
+            "zip_out = work_dir / 'bilstm_results.zip'\n",
+            "with zipfile.ZipFile(zip_out, 'w', zipfile.ZIP_DEFLATED) as zf:\n",
+            "    for p in [Path(output_model_path), Path(out_fig), trace_path]:\n",
+            "        if p.is_file():\n",
+            "            zf.write(p, arcname=p.name)\n",
+            "print(f'Saved BiLSTM traceback & bundle -> {zip_out}')"
+        ]
     }
 ]
 

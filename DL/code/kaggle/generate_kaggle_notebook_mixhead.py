@@ -1,404 +1,520 @@
 #!/usr/bin/env python3
-"""Generate the Kaggle Dual T4 (T4x2) Jupyter Notebook for Mix-Head Self-Attention."""
+"""Generate the Kaggle Dual T4 (T4x2) Jupyter Notebook for Hierarchical Mix-Head Self-Attention."""
 
 import json
 from pathlib import Path
 
 nb_path = Path("/mnt/SSD_Data/optc/DL/code/kaggle/Mix-Head.ipynb")
 
+
+def _lines(src: str) -> list[str]:
+    lines = src.splitlines(keepends=True)
+    return lines
+
+
 cells = [
     {
         "cell_type": "markdown",
         "metadata": {},
-        "source": [
-            "# Mix-Head Self-Attention Causal Host Architecture (DARPA OpTC)\n",
-            "### Accelerated on Kaggle Dual GPU (NVIDIA Tesla T4 x 2)\n",
-            "\n",
-            "**Theoretical Foundation:**\n",
-            "Inspired by Peter Bloem's *Transformers from Scratch* ([peterbloem.nl/blog/transformers](https://peterbloem.nl/blog/transformers)) and Modular Continual Learning.\n",
-            "\n",
-            "**Core Architecture Principles:**\n",
-            "1. **3 Causal Lines ($L=3$):**\n",
-            "   - `Line 1 (E_incoming)`: Cross-process interactions (remote thread injection, memory access).\n",
-            "   - `Line 2 (E_parent)`: Ancestry and process creation context (launcher, command AST, principal).\n",
-            "   - `Line 3 (E_current)`: Immediate event action and target object.\n",
-            "2. **Mix-Head Causal Specialization:**\n",
-            "   Instead of sequential recurrent gates (RNN/BiLSTM), Multi-Head Self-Attention projects queries/keys/values across $h=4$ heads:\n",
-            "   - **Head 1 (Injection Edge):** Captures $E_{\\text{incoming}} \\leftrightarrow E_{\\text{current}}$ (Did an external thread cause this child action?).\n",
-            "   - **Head 2 (Lineage Edge):** Captures $E_{\\text{parent}} \\leftrightarrow E_{\\text{current}}$ (Is the child action consistent with parent role?).\n",
-            "   - **Head 3 (Tampering Edge):** Captures $E_{\\text{incoming}} \\leftrightarrow E_{\\text{parent}}$ (Was the parent process itself tampered with?).\n",
-            "   - **Head 4 (Synthesis Edge):** Fuses the complete 2-hop causal provenance context.\n",
-            "3. **Incremental Learning (IL) Expandable Adapter:**\n",
-            "   When adapting across domains (SC1 -> SC2 -> SC3), the base Transformer is frozen, and a lightweight **Residual Bottleneck Adapter** is trained to eliminate **Catastrophic Forgetting**.\n",
-            "4. **Dual GPU T4x2 Acceleration:** Scales training across both Tesla T4 GPUs using PyTorch DistributedDataParallel (DDP) with NCCL backend."
-        ]
+        "source": _lines(
+            """# Hierarchical Mix-Head Self-Attention Causal Host Architecture (DARPA OpTC)
+### Full-Corpus Training — Accelerated on Kaggle Dual GPU (NVIDIA Tesla T4 x 2)
+
+**Theoretical Foundation:**
+Inspired by Peter Bloem's *Transformers from Scratch* ([peterbloem.nl/blog/transformers](https://peterbloem.nl/blog/transformers)), Mixed-Type Feature Interaction, and Modular Continual Learning.
+
+**Two-Level Mix-Head Architecture (`HierarchicalMixHeadCausalHost`):**
+1. **3 Causal Provenance Lines ($L=3$):**
+   - `Line 0 (E_incoming)`: Past cross-process / incoming interactions.
+   - `Line 1 (E_parent)`: Past parent process ancestry, launcher, and path role.
+   - `Line 2 (E_current)`: Current event tokens (action, command-line AST, switches, file/registry, network flow).
+2. **Level 1 — Intra-Line Multi-Head Self-Attention ("Each Line Has Multiple Heads"):**
+   - Preserves **all tokens** inside each Line (replaces early `EmbeddingBag(mean)` collapse).
+   - Runs `Intra-Line TransformerBlock` (`num_intra_heads = 4`) across tokens within each Line.
+   - Uses **`MultiHeadLinePooling`** (`num_line_heads = K = 4` heads per Line) to extract $3 \times K = 12$ specialized Line-Head tokens.
+3. **Level 2 — Cross-Line Mix-Head Self-Attention:**
+   - Mixes all $12$ Line-Head tokens across `Incoming`, `Parent`, and `Current` via `TransformerCausalBlock` (`num_heads = 4`, `blocks = 2`).
+4. **Incremental Learning (IL) Adapter + 3 Multi-Task Heads:**
+   - `IncrementalLearningAdapter` + `freeze_base_for_il()` + Binary / Scenario (4) / MITRE Stage (10) heads.
+"""
+        ),
     },
     {
         "cell_type": "code",
         "execution_count": None,
         "metadata": {},
         "outputs": [],
-        "source": [
-            "# 1. Hardware & Dual GPU (Tesla T4 x 2) Audit\n",
-            "import os, sys, torch\n",
-            "\n",
-            "print('=== HARDWARE & GPU AUDIT ===')\n",
-            "print(f'PyTorch Version : {torch.__version__}')\n",
-            "print(f'CUDA Available  : {torch.cuda.is_available()}')\n",
-            "num_gpus = torch.cuda.device_count()\n",
-            "print(f'GPU Count       : {num_gpus}')\n",
-            "\n",
-            "if num_gpus >= 2:\n",
-            "    for i in range(num_gpus):\n",
-            "        props = torch.cuda.get_device_properties(i)\n",
-            "        print(f'  [GPU {i}] {props.name} | VRAM: {props.total_memory / (1024**3):.2f} GB')\n",
-            "    print('SUCCESS: Dual T4 GPUs detected! Ready for DistributedDataParallel (DDP) execution.')\n",
-            "elif num_gpus == 1:\n",
-            "    props = torch.cuda.get_device_properties(0)\n",
-            "    print(f'  [GPU 0] {props.name} | VRAM: {props.total_memory / (1024**3):.2f} GB')\n",
-            "    print(\"NOTE: Single GPU detected. (Select 'GPU T4 x 2' in Kaggle right-hand settings).\")\n",
-            "else:\n",
-            "    print('WARNING: No GPU detected, running on CPU.')"
-        ]
+        "source": _lines(
+            """# ── Cell 1: Hardware & Dual GPU Audit ──────────────────────────────────────
+import os, sys, torch
+
+print('=== HARDWARE & GPU AUDIT ===')
+print(f'PyTorch Version : {torch.__version__}')
+print(f'CUDA Available  : {torch.cuda.is_available()}')
+num_gpus = torch.cuda.device_count()
+print(f'GPU Count       : {num_gpus}')
+
+if num_gpus >= 2:
+    for i in range(num_gpus):
+        props = torch.cuda.get_device_properties(i)
+        print(f'  [GPU {i}] {props.name} | VRAM: {props.total_memory / (1024**3):.2f} GB')
+    print('SUCCESS: Dual T4 GPUs detected — DDP + FP16 AMP mode ready.')
+elif num_gpus == 1:
+    props = torch.cuda.get_device_properties(0)
+    print(f'  [GPU 0] {props.name} | VRAM: {props.total_memory / (1024**3):.2f} GB')
+    print('NOTE: Single GPU detected.')
+else:
+    print('WARNING: No GPU detected — CPU mode.')
+"""
+        ),
     },
     {
         "cell_type": "code",
         "execution_count": None,
         "metadata": {},
         "outputs": [],
-        "source": [
-            "# 2. Locate Kaggle Input Dataset & Setup Paths\n",
-            "import os, sys\n",
-            "from pathlib import Path\n",
-            "\n",
-            "# Primary paths configured for Kaggle dataset: ngkimngn/dl-optc\n",
-            "KAGGLE_DATA_DIR = Path('/kaggle/input/datasets/ngkimngn/dl-optc/data')\n",
-            "KAGGLE_PKG_DIR = Path('/kaggle/input/datasets/ngkimngn/dl-optc/causal_bilstm_pkg')\n",
-            "\n",
-            "# 1. Candidate paths for package / modules\n",
-            "possible_pkg_dirs = [\n",
-            "    KAGGLE_PKG_DIR,\n",
-            "    Path('/kaggle/input/dl-optc/causal_bilstm_pkg'),\n",
-            "    Path('/kaggle/input/datasets/ngkimngn/dl-optc'),\n",
-            "    Path('/kaggle/input/dl-optc'),\n",
-            "    Path('/kaggle/input/kaggle-causal-bilstm-t4x2/causal_bilstm_pkg'),\n",
-            "    Path('/kaggle/input/optc-causal-bilstm-t4x2/causal_bilstm_pkg'),\n",
-            "    Path('./causal_bilstm_pkg'),\n",
-            "    Path('/mnt/SSD_Data/optc/DL/code/preprocess'),\n",
-            "]\n",
-            "\n",
-            "pkg_dir = None\n",
-            "for p in possible_pkg_dirs:\n",
-            "    if p.exists() and (p / 'label_catalog.py').exists():\n",
-            "        pkg_dir = p\n",
-            "        break\n",
-            "if pkg_dir is None:\n",
-            "    for p in possible_pkg_dirs:\n",
-            "        if p.exists():\n",
-            "            pkg_dir = p\n",
-            "            break\n",
-            "\n",
-            "# Add pkg_dir to sys.path\n",
-            "if pkg_dir and str(pkg_dir) not in sys.path:\n",
-            "    sys.path.insert(0, str(pkg_dir))\n",
-            "    print(f'Added package directory to sys.path: {pkg_dir}')\n",
-            "if '/mnt/SSD_Data/optc' not in sys.path and Path('/mnt/SSD_Data/optc').exists():\n",
-            "    sys.path.insert(0, '/mnt/SSD_Data/optc')\n",
-            "\n",
-            "# 2. Candidate paths for data directory\n",
-            "possible_data_dirs = [\n",
-            "    KAGGLE_DATA_DIR,\n",
-            "    Path('/kaggle/input/dl-optc/data'),\n",
-            "    Path('/kaggle/input/datasets/ngkimngn/dl-optc'),\n",
-            "    Path('/kaggle/input/dl-optc'),\n",
-            "    Path('/kaggle/input/kaggle-causal-bilstm-t4x2/data'),\n",
-            "    Path('/kaggle/input/optc-causal-bilstm-t4x2/data'),\n",
-            "    Path('./data'),\n",
-            "    Path('/mnt/SSD_Data/optc/DL/code/others'),\n",
-            "]\n",
-            "\n",
-            "data_dir = None\n",
-            "for p in possible_data_dirs:\n",
-            "    if p.exists():\n",
-            "        data_dir = p\n",
-            "        break\n",
-            "\n",
-            "print(f'Using Package Directory : {pkg_dir}')\n",
-            "print(f'Using Data Directory    : {data_dir}')\n",
-            "\n",
-            "# Print all discovered files for instant audit\n",
-            "print('=== DIRECTORY DISCOVERY ===')\n",
-            "if data_dir and data_dir.exists():\n",
-            "    print(f'Files in data_dir ({data_dir}):')\n",
-            "    for f in sorted(data_dir.iterdir()):\n",
-            "        size_mb = f.stat().st_size / (1024*1024) if f.is_file() else 0\n",
-            "        print(f'  - {f.name} ({size_mb:.2f} MB)')\n",
-            "if pkg_dir and pkg_dir.exists():\n",
-            "    print(f'Files in pkg_dir ({pkg_dir}):')\n",
-            "    for f in sorted(pkg_dir.iterdir()):\n",
-            "        print(f'  - {f.name}')\n",
-            "\n",
-            "def find_file(base_dir, exact_names, patterns):\n",
-            "    if base_dir and base_dir.exists():\n",
-            "        for name in exact_names:\n",
-            "            p = base_dir / name\n",
-            "            if p.exists():\n",
-            "                return p\n",
-            "        for pat in patterns:\n",
-            "            matches = list(base_dir.glob(pat)) + list(base_dir.rglob(pat))\n",
-            "            if matches:\n",
-            "                return matches[0]\n",
-            "    return None\n",
-            "\n",
-            "# 3. Resolve Sidecar Multi-Task Labels Catalog\n",
-            "lbl_exact = [\n",
-            "    'optc_multitask_labels_v1.json.gz',\n",
-            "    'optc_multitask_labels_v1.json',\n",
-            "    'data/optc_multitask_labels_v1.json.gz',\n",
-            "    'data/optc_multitask_labels_v1.json',\n",
-            "]\n",
-            "lbl_patterns = ['*optc_multitask_labels*', '*multitask_labels*', '*labels*.json*']\n",
-            "\n",
-            "labels_path = find_file(data_dir, lbl_exact, lbl_patterns)\n",
-            "if labels_path is None:\n",
-            "    labels_path = find_file(KAGGLE_DATA_DIR, lbl_exact, lbl_patterns)\n",
-            "if labels_path is None:\n",
-            "    local_lbl = Path('/mnt/SSD_Data/optc/DATASET/Preprocess/output/optc_multitask_labels_v1.json.gz')\n",
-            "    if local_lbl.exists():\n",
-            "        labels_path = local_lbl\n",
-            "\n",
-            "# 4. Resolve Events Dataset Path (Cohort 42k or Full Ground Truth 360k)\n",
-            "data_exact = [\n",
-            "    'ground_truth_corrected_all_evts.json.gz',\n",
-            "    'ground_truth_corrected_all_evts.json',\n",
-            "    'sample_multitask_cohort_42k.json.gz',\n",
-            "    'sample_multitask_cohort_42k.json',\n",
-            "    'data/ground_truth_corrected_all_evts.json.gz',\n",
-            "    'data/ground_truth_corrected_all_evts.json',\n",
-            "    'data/sample_multitask_cohort_42k.json.gz',\n",
-            "    'data/sample_multitask_cohort_42k.json',\n",
-            "]\n",
-            "data_patterns = ['*ground_truth_corrected_all_evts*', '*sample_multitask_cohort*', '*cohort*.json*', '*ground_truth*.json*']\n",
-            "\n",
-            "data_path = find_file(data_dir, data_exact, data_patterns)\n",
-            "if data_path is None:\n",
-            "    data_path = find_file(KAGGLE_DATA_DIR, data_exact, data_patterns)\n",
-            "if data_path is None:\n",
-            "    for local_d in [\n",
-            "        Path('/mnt/SSD_Data/optc/DATASET/DARPA-OPTC/a_new_hope_for_darpa_optc/labelling/host/ground_truths/ground_truth_corrected_all_evts.json.gz'),\n",
-            "        Path('/mnt/SSD_Data/optc/DL/code/others/sample_multitask_cohort_42k.json.gz'),\n",
-            "    ]:\n",
-            "        if local_d.exists():\n",
-            "            data_path = local_d\n",
-            "            break\n",
-            "\n",
-            "# 5. Resolve Unified DL Vocabulary Path (Host + Network)\n",
-            "vocab_exact = [\n",
-            "    'dl_vocab.json',\n",
-            "    'data/dl_vocab.json',\n",
-            "]\n",
-            "vocab_patterns = ['*dl_vocab*.json*', '*vocab*.json*']\n",
-            "\n",
-            "vocab_path = find_file(data_dir, vocab_exact, vocab_patterns)\n",
-            "if vocab_path is None:\n",
-            "    vocab_path = find_file(KAGGLE_DATA_DIR, vocab_exact, vocab_patterns)\n",
-            "if vocab_path is None:\n",
-            "    local_v = Path('/mnt/SSD_Data/optc/DL/code/output/dl_vocab.json')\n",
-            "    if local_v.exists():\n",
-            "        vocab_path = local_v\n",
-            "\n",
-            "print(f'Sidecar Labels Path : {labels_path}')\n",
-            "print(f'Events Dataset Path : {data_path}')\n",
-            "print(f'DL Vocabulary Path  : {vocab_path}')\n",
-            "\n",
-            "if labels_path is None or data_path is None:\n",
-            "    raise FileNotFoundError('CRITICAL: Required data files not found in ' + str(data_dir))\n"
-        ]
+        "source": _lines(
+            """# ── Cell 2: Resolve Paths (Kaggle & Local Fallback) ────────────────────────
+import json
+import os
+import sys
+from pathlib import Path
+
+possible_pkg_dirs = [
+    Path("/kaggle/input/datasets/ngkimngn/dl-optc/causal_bilstm_pkg"),
+    Path("/kaggle/input/dl-optc/causal_bilstm_pkg"),
+    Path("/mnt/SSD_Data/optc/DL/code/preprocess"),
+]
+pkg_dir = next((p for p in possible_pkg_dirs if p.exists() and (p / "label_catalog.py").exists()), None)
+if pkg_dir is None and Path("/kaggle/input").exists():
+    for p in Path("/kaggle/input").rglob("label_catalog.py"):
+        pkg_dir = p.parent
+        break
+
+if pkg_dir and str(pkg_dir) not in sys.path:
+    sys.path.insert(0, str(pkg_dir))
+
+possible_data_dirs = [
+    Path("/kaggle/input/datasets/ngkimngn/dl-optc/data"),
+    Path("/kaggle/input/dl-optc/data"),
+    Path("/mnt/SSD_Data/optc/DL/code/others"),
+]
+data_dir = next((p for p in possible_data_dirs if p.exists()), None)
+if data_dir is None and Path("/kaggle/input").exists():
+    for p in Path("/kaggle/input").rglob("dl_vocab.json"):
+        data_dir = p.parent
+        break
+
+possible_shard_dirs = [
+    Path("/kaggle/input/datasets/ngkimngn/dl-optc/dl_shards"),
+    Path("/kaggle/input/dl-optc-shards/dl_shards"),
+    Path("/kaggle/input/dl-optc/dl_shards"),
+    Path("/kaggle/input/dl-optc"),
+    Path("/mnt/SSD_Data/optc/DL/code/output/dl_shards"),
+]
+shards_dir = next((p for p in possible_shard_dirs if (p / "split_manifest.json").exists()), None)
+if shards_dir is None and Path("/kaggle/input").exists():
+    for p in Path("/kaggle/input").rglob("split_manifest.json"):
+        shards_dir = p.parent
+        break
+
+vocab_path = (data_dir / "dl_vocab.json") if data_dir and (data_dir / "dl_vocab.json").exists() else None
+print(f"pkg_dir    : {pkg_dir}")
+print(f"data_dir   : {data_dir}")
+print(f"shards_dir : {shards_dir}")
+print(f"vocab_path : {vocab_path}")
+
+if shards_dir is None:
+    raise FileNotFoundError("CRITICAL: dl_shards/ (split_manifest.json) not found!")
+
+with (shards_dir / "split_manifest.json").open() as f:
+    manifest = json.load(f)
+
+split_map = manifest.get("split") or manifest.get("split_summary", {})
+print("=== SHARD MANIFEST ===")
+print(f"  Total samples : {manifest.get('total_samples', 0):,}")
+print(f"  Vocab size    : {manifest['vocab']['vocab_size']:,}")
+for sname in ("train", "val", "test"):
+    info = split_map.get(sname, {})
+    print(f"  [{sname:5s}] {info.get('n_samples', 0):>10,} samples across {len(info.get('shards', []))} shards")
+"""
+        ),
     },
     {
         "cell_type": "code",
         "execution_count": None,
         "metadata": {},
         "outputs": [],
-        "source": [
-            "# 3. Launch Dual GPU (T4x2) Training via torchrun (Mix-Head Self-Attention)\n",
-            "train_script = None\n",
-            "script_candidates = [\n",
-            "    (pkg_dir / 'train_mixhead_attention.py') if pkg_dir else None,\n",
-            "    KAGGLE_PKG_DIR / 'train_mixhead_attention.py',\n",
-            "    Path('/mnt/SSD_Data/optc/DL/code/preprocess/train_mixhead_attention.py'),\n",
-            "]\n",
-            "for cand in script_candidates:\n",
-            "    if cand and cand.exists():\n",
-            "        train_script = cand\n",
-            "        break\n",
-            "\n",
-            "if train_script is None:\n",
-            "    raise FileNotFoundError(f'Could not find train_mixhead_attention.py in {pkg_dir}!')\n",
-            "\n",
-            "output_model_path = '/kaggle/working/mixhead_attention_t4x2.pt' if Path('/kaggle/working').exists() else '/mnt/SSD_Data/optc/DL/code/output/mixhead_attention_multitask.pt'\n",
-            "\n",
-            "cmd = f'''torchrun --nproc_per_node={max(num_gpus, 1)} {train_script} \\\n",
-            "    --data {data_path} \\\n",
-            "    --labels {labels_path} \\\n",
-            "    --epochs 5 \\\n",
-            "    --batch-size 128 \\\n",
-            "    --lr 0.001 \\\n",
-            "    --embed-dim 128 \\\n",
-            "    --num-heads 4 \\\n",
-            "    --blocks 2 \\\n",
-            "    --output-model {output_model_path}'''\n",
-            "\n",
-            "print(f'Executing Mix-Head Multi-GPU Command:\\n{cmd}')\n",
-            "!{cmd}"
-        ]
+        "source": _lines(
+            """# ── Cell 3: Full-Corpus Hierarchical Mix-Head Training (Dual GPU DDP + AMP) ─
+import subprocess
+
+train_script = next(
+    (p for p in [
+        (pkg_dir / "train_mixhead_attention.py") if pkg_dir else None,
+        Path("/kaggle/input/datasets/ngkimngn/dl-optc/causal_bilstm_pkg/train_mixhead_attention.py"),
+        Path("/mnt/SSD_Data/optc/DL/code/preprocess/train_mixhead_attention.py"),
+    ] if p and p.exists()),
+    None,
+)
+if train_script is None and Path("/kaggle/input").exists():
+    for p in Path("/kaggle/input").rglob("train_mixhead_attention.py"):
+        train_script = p
+        break
+if train_script is None:
+    raise FileNotFoundError("Could not locate train_mixhead_attention.py!")
+
+work_dir = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path("/mnt/SSD_Data/optc/DL/code/output")
+output_model_path = work_dir / "mixhead_hierarchical_t4x2_full.pt"
+
+cmd = (
+    f"torchrun --nproc_per_node={max(num_gpus, 1)} {train_script} "
+    f"--shards-dir {shards_dir} "
+    f"--arch hierarchical "
+    f"--epochs 10 "
+    f"--batch-size 256 "
+    f"--lr 0.001 "
+    f"--embed-dim 128 "
+    f"--num-intra-heads 4 "
+    f"--num-line-heads 4 "
+    f"--num-heads 4 "
+    f"--intra-blocks 1 "
+    f"--blocks 2 "
+    f"--num-workers 2 "
+    f"--amp "
+    f"--output-model {output_model_path}"
+)
+print("Executing Full-Corpus Hierarchical Mix-Head Training:\\n" + cmd)
+!{cmd}
+"""
+        ),
     },
     {
         "cell_type": "code",
         "execution_count": None,
         "metadata": {},
         "outputs": [],
-        "source": [
-            "# 4. Full Evaluation & Multi-Head Classification Reports\n",
-            "from sklearn.metrics import classification_report, confusion_matrix\n",
-            "from torch.utils.data import DataLoader\n",
-            "from label_catalog import MultiTaskLabelCatalog, SCENARIO_MAP, STAGE_MAP\n",
-            "from causal_dataset import CausalTripletDataset, TokenVocabulary, collate_causal_batch\n",
-            "from model_mixhead_attention import MixHeadSelfAttentionCausalHost\n",
-            "from train_causal_bilstm import load_events\n",
-            "\n",
-            "catalog = MultiTaskLabelCatalog(str(labels_path))\n",
-            "records = load_events(str(data_path), 50000)\n",
-            "if vocab_path and Path(vocab_path).exists():\n",
-            "    vocab = TokenVocabulary.from_vocab_file(vocab_path)\n",
-            "    print(f'Loaded TokenVocabulary from {vocab_path} ({len(vocab):,} tokens)')\n",
-            "else:\n",
-            "    vocab = TokenVocabulary(max_tokens=15000)\n",
-            "full_ds = CausalTripletDataset(records, catalog, vocab=vocab)\n",
-            "vocab.frozen = True\n",
-            "train_ds, val_ds = full_ds.split(train_ratio=0.8, seed=42, stratify=True)\n",
-            "\n",
-            "val_loader = DataLoader(val_ds, batch_size=256, shuffle=False, collate_fn=collate_causal_batch)\n",
-            "device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')\n",
-            "\n",
-            "ckpt = torch.load(output_model_path, map_location=device)\n",
-            "model = MixHeadSelfAttentionCausalHost(\n",
-            "    vocab_size=ckpt['vocab_size'] + 100,\n",
-            "    embed_dim=128,\n",
-            "    num_heads=4,\n",
-            "    ff_dim=256,\n",
-            "    num_transformer_blocks=2,\n",
-            "    num_scenarios=4,\n",
-            "    num_stages=10,\n",
-            "    enable_il_adapter=True,\n",
-            ").to(device)\n",
-            "model.load_state_dict(ckpt['model_state_dict'])\n",
-            "model.eval()\n",
-            "\n",
-            "y_bin_true, y_bin_pred = [], []\n",
-            "y_sc_true, y_sc_pred = [], []\n",
-            "y_st_true, y_st_pred = [], []\n",
-            "all_attn_maps = []\n",
-            "\n",
-            "with torch.no_grad():\n",
-            "    for batch in val_loader:\n",
-            "        token_ids = batch['token_ids'].to(device)\n",
-            "        offsets = batch['offsets'].to(device)\n",
-            "        bs = batch['batch_size']\n",
-            "        out = model(token_ids, offsets, bs)\n",
-            "        \n",
-            "        bin_p = (torch.sigmoid(out['binary_logits']).cpu().numpy() >= 0.5).astype(int)\n",
-            "        sc_p = torch.argmax(out['scenario_logits'], dim=-1).cpu().numpy()\n",
-            "        st_p = torch.argmax(out['stage_logits'], dim=-1).cpu().numpy()\n",
-            "        \n",
-            "        y_bin_true.extend(batch['target_binary'].numpy())\n",
-            "        y_bin_pred.extend(bin_p)\n",
-            "        y_sc_true.extend(batch['target_scenario'].numpy())\n",
-            "        y_sc_pred.extend(sc_p)\n",
-            "        y_st_true.extend(batch['target_stage'].numpy())\n",
-            "        y_st_pred.extend(st_p)\n",
-            "        if len(all_attn_maps) < 5:\n",
-            "            all_attn_maps.append(out['attention_maps'][0].cpu())\n",
-            "\n",
-            "print('=================== HEAD 1: BINARY DETECTION ===================')\n",
-            "print(classification_report(y_bin_true, y_bin_pred, target_names=['Benign', 'Malicious'], digits=4))\n",
-            "\n",
-            "sc_names = [SCENARIO_MAP[i] for i in range(4)]\n",
-            "print('================ HEAD 2: SCENARIO ATTRIBUTION ==================')\n",
-            "print(classification_report(y_sc_true, y_sc_pred, target_names=sc_names, digits=4))\n",
-            "\n",
-            "unique_stages = sorted(list(set(y_st_true) | set(y_st_pred)))\n",
-            "st_names = [STAGE_MAP[i] for i in unique_stages]\n",
-            "print('================ HEAD 3: MITRE ATT&CK TACTICS ==================')\n",
-            "print(classification_report(y_st_true, y_st_pred, labels=unique_stages, target_names=st_names, digits=4))"
-        ]
+        "source": _lines(
+            """# ── Cell 4: Full Test Evaluation (1.25M) + Metrics & Confusion Matrices ────
+from functools import partial
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.metrics import (
+    average_precision_score,
+    classification_report,
+    confusion_matrix,
+    precision_recall_fscore_support,
+    roc_auc_score,
+)
+from torch.utils.data import DataLoader
+
+from label_catalog import SCENARIO_MAP, STAGE_MAP
+from causal_dataset import collate_causal_batch, collate_hierarchical_batch
+from model_mixhead_attention import HierarchicalMixHeadCausalHost, MixHeadSelfAttentionCausalHost
+from train_mixhead_attention import ShardDataset
+
+ckpt_file = Path(output_model_path)
+if not ckpt_file.exists():
+    raise FileNotFoundError(f"Checkpoint not found at {ckpt_file}. Run Cell 3 first.")
+
+device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+ckpt = torch.load(ckpt_file, map_location=device, weights_only=False)
+arch = ckpt["arch"]
+arch_type = ckpt.get("arch_type") or arch.get("arch_type", "hierarchical")
+model_vocab_size = ckpt["model_vocab_size"]
+print(f"Loaded checkpoint: epoch={ckpt['epoch']}  arch={arch_type}  vocab_rows={model_vocab_size:,}")
+
+if arch_type == "hierarchical":
+    model = HierarchicalMixHeadCausalHost(
+        vocab_size=model_vocab_size,
+        embed_dim=arch["embed_dim"],
+        num_heads=arch["num_heads"],
+        num_intra_heads=arch.get("num_intra_heads", 4),
+        num_line_heads=arch.get("num_line_heads", 4),
+        ff_dim=arch["ff_dim"],
+        num_intra_blocks=arch.get("num_intra_blocks", 1),
+        num_transformer_blocks=arch["num_transformer_blocks"],
+        num_scenarios=arch["num_scenarios"],
+        num_stages=arch["num_stages"],
+        max_tokens_per_line=arch.get("max_tokens_per_line", 256),
+        enable_il_adapter=arch.get("enable_il_adapter", True),
+    ).to(device)
+    eval_collate = partial(collate_hierarchical_batch, max_tokens_per_line=arch.get("max_tokens_per_line", 256))
+else:
+    model = MixHeadSelfAttentionCausalHost(
+        vocab_size=model_vocab_size,
+        embed_dim=arch["embed_dim"],
+        num_heads=arch["num_heads"],
+        ff_dim=arch["ff_dim"],
+        num_transformer_blocks=arch["num_transformer_blocks"],
+        num_scenarios=arch["num_scenarios"],
+        num_stages=arch["num_stages"],
+        enable_il_adapter=arch.get("enable_il_adapter", True),
+    ).to(device)
+    eval_collate = collate_causal_batch
+
+model.load_state_dict(ckpt["model_state_dict"])
+model.eval()
+
+test_shards = [shards_dir / rel for rel in split_map["test"]["shards"]]
+test_ds = ShardDataset(test_shards)
+test_loader = DataLoader(test_ds, batch_size=512, shuffle=False, collate_fn=eval_collate, num_workers=2, pin_memory=True)
+print(f"Evaluating on {len(test_ds):,} test samples...")
+
+y_bin_true, y_bin_prob = [], []
+y_sc_true, y_sc_pred = [], []
+y_st_true, y_st_pred = [], []
+sample_cross_attn = []
+sample_line_head_weights = []
+fp_trace, fn_trace, sc_err_trace, st_err_trace = [], [], [], []
+MAX_TRACE = 300
+
+id2tok = {0: "<pad>", 1: "<unk>", 2: "<none>"}
+if vocab_path and Path(vocab_path).is_file():
+    raw_v = json.loads(Path(vocab_path).read_text(encoding="utf-8"))
+    if "<pad>" in raw_v:
+        id2tok = {int(v): str(k) for k, v in raw_v.items()}
+    else:
+        id2tok.update({int(v) + 3: str(k) for k, v in raw_v.items()})
+
+idx_offset = 0
+with torch.no_grad():
+    for batch in test_loader:
+        with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
+            if "per_line_inputs" in batch:
+                per_line = tuple((ids_l.to(device), m_l.to(device)) for ids_l, m_l in batch["per_line_inputs"])
+                out = model(per_line_inputs=per_line)
+            else:
+                out = model(batch["token_ids"].to(device), batch["offsets"].to(device), batch["batch_size"])
+
+        probs = torch.sigmoid(out["binary_logits"].float()).cpu().numpy()
+        sc_p = torch.argmax(out["scenario_logits"].float(), dim=-1).cpu().numpy()
+        st_p = torch.argmax(out["stage_logits"].float(), dim=-1).cpu().numpy()
+        lw = out["line_weights"].float().cpu().numpy() if "line_weights" in out else None
+        lhw = out["line_head_weights"].float().cpu().numpy() if "line_head_weights" in out else None
+
+        bt = batch["target_binary"].numpy().astype(int)
+        sct = batch["target_scenario"].numpy().astype(int)
+        stt = batch["target_stage"].numpy().astype(int)
+
+        y_bin_true.extend(bt)
+        y_bin_prob.extend(probs)
+        y_sc_true.extend(sct)
+        y_sc_pred.extend(sc_p)
+        y_st_true.extend(stt)
+        y_st_pred.extend(st_p)
+
+        for i in range(len(bt)):
+            pb = int(probs[i] >= 0.5)
+            need_fp = pb == 1 and bt[i] == 0 and len(fp_trace) < MAX_TRACE
+            need_fn = pb == 0 and bt[i] == 1 and len(fn_trace) < MAX_TRACE
+            need_sc = int(sc_p[i]) != int(sct[i]) and len(sc_err_trace) < MAX_TRACE
+            need_st = int(st_p[i]) != int(stt[i]) and len(st_err_trace) < MAX_TRACE
+            if not (need_fp or need_fn or need_sc or need_st):
+                continue
+            s = test_ds[idx_offset + i]
+            rec = {
+                "test_index": int(idx_offset + i),
+                "event_uuid": s.get("event_uuid", ""),
+                "pred_prob": round(float(probs[i]), 6),
+                "true_binary": int(bt[i]),
+                "pred_binary": pb,
+                "true_scenario": SCENARIO_MAP.get(int(sct[i]), str(sct[i])),
+                "pred_scenario": SCENARIO_MAP.get(int(sc_p[i]), str(sc_p[i])),
+                "true_stage": STAGE_MAP.get(int(stt[i]), str(stt[i])),
+                "pred_stage": STAGE_MAP.get(int(st_p[i]), str(st_p[i])),
+                "line_weights": [round(float(v), 4) for v in lw[i]] if lw is not None else None,
+                "line_head_weights": [round(float(v), 4) for v in lhw[i]] if lhw is not None else None,
+                "E_incoming": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("incoming_ids", [])],
+                "E_parent": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("parent_ids", [])],
+                "E_current": [id2tok.get(int(t), f"<id:{t}>") for t in s.get("current_ids", [])],
+            }
+            if need_fp:
+                fp_trace.append(dict(rec, error_type="FP"))
+            if need_fn:
+                fn_trace.append(dict(rec, error_type="FN"))
+            if need_sc:
+                sc_err_trace.append(dict(rec, error_type="SCENARIO_ERR"))
+            if need_st:
+                st_err_trace.append(dict(rec, error_type="STAGE_ERR"))
+        idx_offset += len(bt)
+
+        if len(sample_cross_attn) < 5:
+            sample_cross_attn.append(out["attention_maps"][0].float().cpu())
+            if "line_head_weights" in out:
+                sample_line_head_weights.append(out["line_head_weights"].float().cpu())
+
+y_bin_true = np.asarray(y_bin_true, dtype=np.int64)
+y_bin_prob = np.asarray(y_bin_prob, dtype=np.float32)
+y_bin_pred = (y_bin_prob >= 0.5).astype(np.int64)
+
+p_b, r_b, f1_b, _ = precision_recall_fscore_support(y_bin_true, y_bin_pred, average="binary", zero_division=0)
+pr_auc = float(average_precision_score(y_bin_true, y_bin_prob))
+roc_auc = float(roc_auc_score(y_bin_true, y_bin_prob))
+cm_bin = confusion_matrix(y_bin_true, y_bin_pred, labels=[0, 1])
+tn, fp, fn, tp = [int(x) for x in cm_bin.ravel()]
+fpr = fp / max(1, fp + tn)
+
+print("\\n=================== HEAD 1: BINARY DETECTION ===================")
+print(f"Precision={p_b:.4f}  Recall={r_b:.4f}  F1={f1_b:.4f}  FPR={fpr*100:.4f}%  PR-AUC={pr_auc:.4f}  ROC-AUC={roc_auc:.4f}")
+print(classification_report(y_bin_true, y_bin_pred, target_names=["Benign", "Malicious"], digits=4))
+
+sc_names = [SCENARIO_MAP[i] for i in range(4)]
+print("================ HEAD 2: SCENARIO ATTRIBUTION ==================")
+print(classification_report(y_sc_true, y_sc_pred, target_names=sc_names, digits=4))
+cm_sc = confusion_matrix(y_sc_true, y_sc_pred, labels=[0, 1, 2, 3])
+
+unique_stages = sorted(set(y_st_true) | set(y_st_pred))
+st_names = [STAGE_MAP[i] for i in unique_stages]
+print("================ HEAD 3: MITRE ATT&CK TACTICS ==================")
+print(classification_report(y_st_true, y_st_pred, labels=unique_stages, target_names=st_names, digits=4))
+cm_st = confusion_matrix(y_st_true, y_st_pred, labels=unique_stages)
+
+# Save metrics JSON + rounded-box Confusion Matrices
+metrics_out = {
+    "arch_type": arch_type,
+    "epoch": int(ckpt["epoch"]),
+    "binary": {"tp": tp, "fp": fp, "tn": tn, "fn": fn, "precision": float(p_b), "recall": float(r_b), "f1": float(f1_b), "fpr": float(fpr), "pr_auc": pr_auc, "roc_auc": roc_auc},
+    "scenario_report": classification_report(y_sc_true, y_sc_pred, target_names=sc_names, output_dict=True),
+    "stage_report": classification_report(y_st_true, y_st_pred, labels=unique_stages, target_names=st_names, output_dict=True),
+    "cm_binary": cm_bin.tolist(),
+    "cm_scenario": cm_sc.tolist(),
+    "cm_stage": cm_st.tolist(),
+    "stage_labels": st_names,
+}
+(work_dir / "mixhead_hierarchical_test_metrics.json").write_text(json.dumps(metrics_out, indent=2))
+traceback_out = {
+    "arch_type": arch_type,
+    "epoch": int(ckpt["epoch"]),
+    "counts": {"fp": fp, "fn": fn, "scenario_errors_sampled": len(sc_err_trace), "stage_errors_sampled": len(st_err_trace)},
+    "false_positives": fp_trace,
+    "false_negatives": fn_trace,
+    "scenario_errors": sc_err_trace,
+    "stage_errors": st_err_trace,
+}
+(work_dir / "mixhead_hierarchical_error_traceback.json").write_text(json.dumps(traceback_out, indent=2, ensure_ascii=False))
+
+def _plot_cm(cm, labels, title, path, is_bin=False, figsize=(6.8, 6.4), fsize=10):
+    fig, ax = plt.subplots(figsize=figsize, dpi=180)
+    ax.imshow(np.log1p(cm), cmap="Blues")
+    n = len(labels)
+    ax.set_xticks(range(n))
+    ax.set_yticks(range(n))
+    ax.set_xticklabels(labels, rotation=0 if is_bin else 30, ha="center" if is_bin else "right", fontsize=10 if is_bin else 9)
+    ax.set_yticklabels(labels, fontsize=10 if is_bin else 9)
+    ax.set_xlabel("Predicted Label", fontsize=12)
+    ax.set_ylabel("Actual Label", fontsize=12)
+    ax.set_title(title, fontsize=13, pad=12)
+    tags = [["TN", "FP"], ["FN", "TP"]]
+    for r in range(n):
+        for c in range(n):
+            v = int(cm[r, c])
+            txt = f"{tags[r][c]} = {v:,}" if is_bin else (f"{v:,}" if v > 0 else "0")
+            ax.text(
+                c, r, txt, ha="center", va="center", color="black", fontsize=fsize,
+                bbox=dict(boxstyle="round,pad=0.3" if is_bin else "round,pad=0.22", facecolor="#f2f4f7", edgecolor="#555555", linewidth=0.7, alpha=0.92) if (is_bin or v > 0) else None,
+            )
+    plt.tight_layout()
+    plt.savefig(path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+_plot_cm(cm_bin, ["BENIGN", "MALICIOUS"], "Confusion Matrix\\nHierarchical MixHead — OpTC Binary", work_dir / "cm_dl_optc_binary.png", is_bin=True, figsize=(5.6, 5.6), fsize=13)
+_plot_cm(cm_sc, sc_names, "Confusion Matrix\\nHierarchical MixHead — OpTC Scenario", work_dir / "cm_dl_optc_scenario.png", figsize=(6.8, 6.4), fsize=10)
+_plot_cm(cm_st, st_names, "Confusion Matrix\\nHierarchical MixHead — OpTC Stage", work_dir / "cm_dl_optc_stage.png", figsize=(9.5, 8.8), fsize=8)
+print("Saved test metrics and 3 confusion matrices to", work_dir)
+"""
+        ),
     },
     {
         "cell_type": "code",
         "execution_count": None,
         "metadata": {},
         "outputs": [],
-        "source": [
-            "# 5. Causal Attention Heatmap Visualization Across 4 Heads\n",
-            "import matplotlib.pyplot as plt\n",
-            "import seaborn as sns\n",
-            "import numpy as np\n",
-            "\n",
-            "# Average attention map across the first validation batch\n",
-            "# Shape: (batch_size, num_heads=4, seq_len=3, seq_len=3)\n",
-            "attn_batch = all_attn_maps[0].numpy().mean(axis=0)  # (4, 3, 3)\n",
-            "line_labels = ['Incoming', 'Parent', 'Current']\n",
-            "head_titles = [\n",
-            "    'Head 1: Injection Edge\\n(Incoming <-> Current)',\n",
-            "    'Head 2: Lineage Edge\\n(Parent <-> Current)',\n",
-            "    'Head 3: Tampering Edge\\n(Incoming <-> Parent)',\n",
-            "    'Head 4: Synthesis Edge\\n(Global Causal)',\n",
-            "]\n",
-            "\n",
-            "fig, axes = plt.subplots(1, 4, figsize=(20, 4.5))\n",
-            "for h in range(4):\n",
-            "    sns.heatmap(attn_batch[h], annot=True, fmt='.3f', cmap='viridis', xticklabels=line_labels, yticklabels=line_labels, ax=axes[h])\n",
-            "    axes[h].set_title(head_titles[h], fontsize=11, fontweight='bold')\n",
-            "    axes[h].set_ylabel('Query Line')\n",
-            "    axes[h].set_xlabel('Key Line')\n",
-            "\n",
-            "plt.tight_layout()\n",
-            "out_attn_fig = '/kaggle/working/mixhead_attention_maps.png' if Path('/kaggle/working').exists() else '/mnt/SSD_Data/optc/Temp/mixhead_attention_maps.png'\n",
-            "plt.savefig(out_attn_fig, dpi=300)\n",
-            "plt.show()\n",
-            "print(f'Saved Attention Heatmap to: {out_attn_fig}')"
-        ]
+        "source": _lines(
+            """# ── Cell 5: Hierarchical Cross-Line & Per-Line Head Attention Maps ─────────
+import matplotlib.pyplot as plt
+import seaborn as sns
+import numpy as np
+
+attn_batch = sample_cross_attn[0].numpy().mean(axis=0)  # (num_heads, 12, 12) for hierarchical
+if attn_batch.shape[-1] == 12:
+    token_labels = [
+        "Inc-H1", "Inc-H2", "Inc-H3", "Inc-H4",
+        "Par-H1", "Par-H2", "Par-H3", "Par-H4",
+        "Cur-H1", "Cur-H2", "Cur-H3", "Cur-H4",
+    ]
+    fig, axes = plt.subplots(2, 2, figsize=(16, 13))
+    for h, ax in enumerate(axes.ravel()):
+        sns.heatmap(attn_batch[h], annot=False, cmap="viridis", xticklabels=token_labels, yticklabels=token_labels, ax=ax)
+        ax.set_title(f"Cross-Line Attention Head {h + 1} (12 Line-Heads)", fontsize=12, fontweight="bold")
+        ax.set_ylabel("Query Line-Head")
+        ax.set_xlabel("Key Line-Head")
+    plt.tight_layout()
+    out_fig = work_dir / "mixhead_hierarchical_attention_maps.png"
+    plt.savefig(out_fig, dpi=200)
+    plt.show()
+    print(f"Saved hierarchical attention map → {out_fig}")
+
+    if sample_line_head_weights:
+        lhw = sample_line_head_weights[0].numpy().mean(axis=0).reshape(3, 4)
+        fig, ax = plt.subplots(figsize=(7, 4))
+        sns.heatmap(lhw, annot=True, fmt=".3f", cmap="YlGnBu", xticklabels=["Head 1", "Head 2", "Head 3", "Head 4"], yticklabels=["Incoming", "Parent", "Current"], ax=ax)
+        ax.set_title("Global Readout Weight per Line & Line-Head", fontsize=12, fontweight="bold")
+        plt.tight_layout()
+        plt.savefig(work_dir / "mixhead_line_head_weights.png", dpi=200)
+        plt.show()
+else:
+    line_labels = ["Incoming", "Parent", "Current"]
+    fig, axes = plt.subplots(1, 4, figsize=(20, 4.5))
+    for h in range(4):
+        sns.heatmap(attn_batch[h], annot=True, fmt=".3f", cmap="viridis", xticklabels=line_labels, yticklabels=line_labels, ax=axes[h])
+        axes[h].set_title(f"Head {h + 1}", fontsize=11, fontweight="bold")
+    plt.tight_layout()
+    plt.savefig(work_dir / "mixhead_attention_maps.png", dpi=200)
+    plt.show()
+"""
+        ),
     },
     {
         "cell_type": "code",
         "execution_count": None,
         "metadata": {},
         "outputs": [],
-        "source": [
-            "# 6. Domain-Incremental Learning (IL) Demo: Freezing Base Backbone\n",
-            "print('=== INCREMENTAL LEARNING (IL) EXPANSION VERIFICATION ===')\n",
-            "print('Total parameters before freezing:', sum(p.numel() for p in model.parameters()))\n",
-            "\n",
-            "# Freeze base transformer for incremental adaptation\n",
-            "model.freeze_base_for_il()\n",
-            "\n",
-            "trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)\n",
-            "total_params = sum(p.numel() for p in model.parameters())\n",
-            "print(f'Trainable parameters for new IL domain: {trainable_params:,} / {total_params:,} ({trainable_params/total_params*100:.2f}%)')\n",
-            "print('SUCCESS: The Base Transformer is 100% frozen, preserving past domain knowledge.')\n",
-            "print('Only the IL Adapter Layer and Heads will train on new scenarios, preventing Catastrophic Forgetting!')"
-        ]
-    }
+        "source": _lines(
+            """# ── Cell 6: Incremental Learning (IL) Freeze Verification & Export ZIP ─────
+import zipfile
+
+print("=== INCREMENTAL LEARNING (IL) FREEZE VERIFICATION ===")
+total_params = sum(p.numel() for p in model.parameters())
+model.freeze_base_for_il()
+trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+print(f"Trainable for new IL domain: {trainable_params:,} / {total_params:,} ({trainable_params / total_params * 100:.2f}%)")
+
+zip_out = work_dir / "mixhead_hierarchical_results.zip"
+bundle = [
+    work_dir / "mixhead_hierarchical_t4x2_full.pt",
+    work_dir / "mixhead_hierarchical_test_metrics.json",
+    work_dir / "mixhead_hierarchical_error_traceback.json",
+    work_dir / "cm_dl_optc_binary.png",
+    work_dir / "cm_dl_optc_scenario.png",
+    work_dir / "cm_dl_optc_stage.png",
+    work_dir / "mixhead_hierarchical_attention_maps.png",
+    work_dir / "mixhead_line_head_weights.png",
+]
+with zipfile.ZipFile(zip_out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for p in bundle:
+        if p.is_file():
+            zf.write(p, arcname=p.name)
+print(f"Created Kaggle results bundle: {zip_out} ({zip_out.stat().st_size / (1024*1024):.2f} MB)")
+"""
+        ),
+    },
 ]
 
 notebook = {
     "cells": cells,
     "metadata": {
-        "kernelspec": {
-            "display_name": "Python 3",
-            "language": "python",
-            "name": "python3"
-        },
+        "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
         "language_info": {
             "codemirror_mode": {"name": "ipython", "version": 3},
             "file_extension": ".py",
@@ -406,11 +522,11 @@ notebook = {
             "name": "python",
             "nbconvert_exporter": "python",
             "pygments_lexer": "ipython3",
-            "version": "3.12.3"
-        }
+            "version": "3.12.3",
+        },
     },
     "nbformat": 4,
-    "nbformat_minor": 4
+    "nbformat_minor": 4,
 }
 
 with open(nb_path, "w", encoding="utf-8") as f:

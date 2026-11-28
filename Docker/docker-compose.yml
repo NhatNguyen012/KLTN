@@ -31,7 +31,7 @@ services:
     volumes:
       - ../ML/code/preprocess:/workspace/ML/code/preprocess:ro
       - ../DL/code/preprocess:/workspace/DL/code/preprocess:ro
-      - ../IL/dataset_4-THEIA/output/dl_shards/extended_dl_vocab.json:/models/dl/extended_dl_vocab.json:ro
+      - "../IL/dataset_4-THEIA/output/kaggle/theia_traceback_results (2)/extended_dl_vocab.json:/models/dl/extended_dl_vocab.json:ro"
       - "../IL/dataset_4-THEIA/output/kaggle/theia_traceback_results (2)/theia_mixhead_il_best.pt:/models/dl/theia_mixhead_il_best.pt:ro"
     restart: unless-stopped
 
